@@ -1,0 +1,6 @@
+/build*/
+/target/
+/core/target/
+.flatpak-builder/
+*.flatpak
+core.[0-9]*
