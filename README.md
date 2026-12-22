@@ -1,10 +1,68 @@
-# KyVault for Linux
+# Krotri Vault for Linux
 
-A native password vault for Linux desktops and phones, built with Qt 6 and Rust. The same source builds
-**Krotri Vault** and **KyVault**.
+A native password vault for Linux desktops and phones. Logins, cards, identities and notes are encrypted on
+your device before they are sent. Built with Qt 6 and Rust; no browser inside.
 
-The app is being added in reviewable steps. This branch gets the full README with the last one.
+The same source builds two apps:
+
+| Build | Name | Sign-in |
+| --- | --- | --- |
+| `KY_BRAND=krotri` (default) | Krotri Vault | Your own server ("Use a self-hosted server"), or a demo. Krotri Account is not available on Linux yet |
+| `KY_BRAND=ky` | KyVault | Your own server, or a demo |
+
+## What it does
+
+- View, add, edit and delete logins, cards, identities and notes; view SSH keys
+- Folders, shared collections, favourites, trash, search
+- Verification codes, password and passphrase generator
+- Clears copied secrets from the clipboard and asks clipboard managers not to keep them
+- Locks after inactivity, before sleep, and when the screen locks
+- Opens offline from an encrypted copy
+
+It does **not** fill passwords into other apps or websites, and it will not: filling is planned for a separate
+Krotri Vault browser extension. [docs/PARITY.md](docs/PARITY.md) lists what is missing compared with Android.
+
+## Signing in to your own server
+
+You need a KyVault server with an `https://` address and a certificate that your computer already trusts. Make the account in the server's web vault first; this app cannot create one.
+
+1. In Krotri Vault, choose **Use a self-hosted server**. KyVault opens on that form.
+2. Enter the server address, your email address and your master password.
+3. If the account has a second step, enter the code.
+
+The server's address then stays in view: in the menu, in Settings and on the lock screen. Krotri Vault refuses
+`krotri.app` addresses in this form, so that nobody types a Krotri password into it.
+
+## Build and install
+
+There is no published package yet. You need [Flatpak](https://flatpak.org/setup/) and about 10 GB of free disk space.
+The first build takes a while, because it compiles everything from source.
+
+```
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.kde.Sdk//6.11 org.kde.Platform//6.11 \
+  org.freedesktop.Sdk.Extension.rust-stable//25.08 org.flatpak.Builder
+
+packaging/flatpak/build.sh krotri-vault.flatpak      # or: KY_BRAND=ky packaging/flatpak/build.sh kyvault.flatpak
+flatpak install --user krotri-vault.flatpak
+flatpak run com.kysecurity.vault
+```
+
+Both builds use the same app ID, so one replaces the other.
+
+Nothing in the build depends on the processor type. For development and tests see [CONTRIBUTING.md](CONTRIBUTING.md).
+Report security problems as described in [SECURITY.md](SECURITY.md).
+
+## Where things are kept
+
+- The session and the key to the offline copy: your desktop's keyring. Without a keyring they stay in memory and
+  you sign in again next time. The app tells you when that happens.
+- The encrypted offline copy: `~/.var/app/com.kysecurity.vault/data/com.kysecurity.vault/vault.cache`.
+  Signing out deletes it, together with the keyring entry.
 
 ## Licence
 
-GPL-3.0-only, see [LICENSE](LICENSE).
+GPL-3.0-only. Cryptography comes from the GPL parts of the
+[Bitwarden SDK](https://github.com/bitwarden/sdk-internal), built from source with its non-commercial guard on.
+This project is not affiliated with or endorsed by Bitwarden, Inc.
+Every other part and its licence is listed in [LICENSES](LICENSES/README.md).

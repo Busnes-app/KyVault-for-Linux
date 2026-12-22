@@ -8,6 +8,7 @@ cache="${KY_CACHE:-$PWD/build-check}"
 brands=(krotri ky)
 [[ "$part" == krotri || "$part" == ky ]] && brands=("$part")
 if [[ "$part" == all || "$part" == core ]]; then
+  python3 scripts/cargo-sources.py --check
   python3 scripts/licences.py --check
   (cd core
     if cargo tree --locked -e normal,build --prefix none | grep -iE 'commercial|bitwarden_license'; then

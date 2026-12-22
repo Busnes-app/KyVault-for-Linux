@@ -1,0 +1,12 @@
+version: 2
+# Only the workflow's pinned actions. The Rust crates move by hand, because Cargo.lock,
+# cargo-sources.json and docs/RUST-CRATES.md must change together.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "chore(ci)"

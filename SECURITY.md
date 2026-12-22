@@ -1,0 +1,27 @@
+# Security
+
+Please report a vulnerability privately through this repository's **Security > Report a vulnerability** page, not in
+a public issue.
+
+## What the app protects against
+
+- **Someone reading the disk.** The offline copy is encrypted with a random key kept in the desktop keyring, and
+  the items inside stay encrypted with the account's own keys, which need the master password.
+- **Other apps of the same user, in part.** Core dumps and debugger access are switched off. Copied secrets are marked
+  for clipboard managers and cleared. The Flatpak has no access to your files.
+- **The network.** HTTPS with the system's certificate authorities only. No redirects. Weak certificate keys are
+  refused.
+- **What the last account leaves behind.** Locking and signing out clear open pages, search, typed text and whatever the
+  app put on the clipboard. An answer that arrives later is dropped. Signing out also deletes the offline copy and the
+  keyring entry; only the server's address stays filled in.
+- **A Krotri password in the wrong place.** The Krotri build refuses `krotri.app` and every name under it as a
+  self-hosted address and locks the password field while one is entered.
+
+## What it does not protect against
+
+- A self-hosted server you choose. It cannot read your items, but it can withhold, delete or replay them. The app always
+  shows which server the account belongs to; an address that only looks like one you know is yours to notice.
+- A program running as the same user outside a sandbox can read the keyring, the screen and, on X11, the keyboard.
+- Memory is wiped where the SDK does so. Text that was shown on screen, typed or copied passes through Qt, which does not
+  wipe its memory.
+- On Wayland the compositor may refuse to let an app clear the clipboard while it is in the background.
