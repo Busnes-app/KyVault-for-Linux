@@ -1,0 +1,2 @@
+[build]
+rustflags = ["--cfg", "bitwarden_ensure_non_commercial"]
