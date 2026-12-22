@@ -22,6 +22,9 @@ if [[ "$part" == all || "$part" == core ]]; then
       echo "$out" >&2; echo "the Krotri build accepted the loopback test path" >&2; exit 1; fi)
 fi
 if [[ "$part" != core ]]; then
+  # The types registered at run time (Vault, Theme, brand, i18n) are unknown to the linter; UiTest covers them.
+  qmllint --unqualified disable --import disable --unresolved-type disable --missing-property disable \
+    --unused-imports warning --max-warnings 0 app/qml/*.qml app/qml/*/*.qml
   if [[ ! -d "$cache/deps/lib/cmake/Qt6Keychain" ]]; then
     mkdir -p "$cache/qtkeychain" && cd "$cache/qtkeychain"
     curl -fsSLo q.tar.gz https://github.com/frankosterfeld/qtkeychain/archive/refs/tags/0.18.0.tar.gz

@@ -15,7 +15,15 @@ endfunction()
 kv_test(ThemeTest)
 kv_test(GuardTest)
 kv_test(ControllerTest)
+kv_test(UiTest editingWorks focusedFieldStaysVisible lockWipesTheScreen themesFollowTheBuild krotriAddressLocksTheForm
+  nothingOfAnAccountSurvives typedPasswordGoesWithALock)
+# One ctest entry per window size, so they run side by side.
+foreach(row 1280x800-light 1280x800-dark 360x720-light 360x720-dark 720x360-light 800x1280-dark)
+  kv_add(UiTest-${row} UiTest everyScreen:${row})
+endforeach()
 kv_test(KeyringTest) # skipped unless scripts/test-keyring.sh gives it a private bus
 set_tests_properties(KeyringTest PROPERTIES SKIP_RETURN_CODE 77)
+kv_test(LiveTest) # needs KY_TEST_SERVER, see scripts/test-server.sh
+set_tests_properties(LiveTest PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME BrandIdentity COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/brand-check
   -DVERSION=${PROJECT_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/BrandIdentity.cmake)

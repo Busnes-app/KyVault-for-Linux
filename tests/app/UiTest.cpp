@@ -1,0 +1,347 @@
+// Walks every screen at desktop, phone and rotated-phone sizes on demo data.
+// KY_SHOTS=<folder> also writes the pictures.
+#include "UiRig.h"
+
+#include <QClipboard>
+#include <QDir>
+
+class UiTest : public QObject
+{
+    Q_OBJECT
+    QString m_tag;
+    void look(UiRig& r, const QString& name)
+    {
+        QTest::qWait(250);
+        const QStringList bad = r.audit();
+        const QString dir = qEnvironmentVariable("KY_SHOTS");
+        if (!dir.isEmpty()) {
+            QDir().mkpath(dir);
+            QVERIFY(r.window->grabWindow().save(dir + u"/vault-"_s + name + u'-' + m_tag + u".png"_s));
+        }
+        QVERIFY2(bad.isEmpty(), qPrintable(name + u' ' + m_tag + u":\n  "_s + bad.join(u"\n  "_s)));
+    }
+
+private Q_SLOTS:
+    void cleanup()
+    {
+        const QStringList w = std::exchange(uiWarnings, {});
+        QVERIFY2(w.isEmpty(), qPrintable(w.join(u'\n')));
+    }
+    void everyScreen_data()
+    {
+        QTest::addColumn<int>("w");
+        QTest::addColumn<int>("h");
+        QTest::addColumn<QString>("scheme");
+        for (const char* s : {"light", "dark"}) {
+            QTest::addRow("1280x800-%s", s) << 1280 << 800 << QString::fromLatin1(s);
+            QTest::addRow("360x720-%s", s) << 360 << 720 << QString::fromLatin1(s);
+        }
+        QTest::addRow("720x360-light") << 720 << 360 << u"light"_s;
+        QTest::addRow("800x1280-dark") << 800 << 1280 << u"dark"_s;
+    }
+    void everyScreen()
+    {
+        QFETCH(int, w);
+        QFETCH(int, h);
+        QFETCH(QString, scheme);
+        m_tag = QString::fromLatin1(QTest::currentDataTag());
+        UiRig r;
+        QVERIFY(r.window);
+        r.theme.setScheme(scheme);
+        r.size(w, h);
+        QVERIFY(QTest::qWaitForWindowExposed(r.window));
+        look(r, u"starting"_s);
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        look(r, u"signin"_s);
+        QCOMPARE(r.find(u"hostedSignIn"_s) != nullptr, bool(KY_BRAND_KROTRI));
+        QCOMPARE(r.find(u"server"_s) == nullptr, bool(KY_BRAND_KROTRI));
+#if KY_BRAND_KROTRI
+        QVERIFY(!r.find(u"signIn"_s));
+        QVERIFY(r.find(u"hostedSignIn"_s)->mapToScene({}).y() < r.find(u"useSelfHosted"_s)->mapToScene({}).y());
+        QVERIFY(r.click(r.find(u"useSelfHosted"_s)));
+        look(r, u"selfhosted"_s);
+        QVERIFY(!r.find(u"hostedSignIn"_s));
+        QVERIFY(r.type(u"server"_s, u"Vault.Krotri.app."_s));
+        look(r, u"krotri-address"_s);
+        QVERIFY(r.click(r.find(u"signInBack"_s)));
+#endif
+        QVERIFY(r.click(r.find(u"tryDemo"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        look(r, u"list"_s);
+
+        const bool wide = w >= 960, phone = w < 640;
+        if (!wide) {
+            QVERIFY(r.click(r.find(u"menu"_s)));
+            QTest::qWait(400);
+            look(r, u"menu"_s);
+            QTest::keyClick(r.window, Qt::Key_Escape);
+            QTest::qWait(400);
+            QVERIFY(!r.find({}, u"Lock now"_s)); // the menu closed
+        }
+        for (const auto& [type, shot] : {std::pair{u"login"_s, u"login"_s}, {u"card"_s, u"card"_s}, {u"identity"_s, u"identity"_s}, {u"note"_s, u"note"_s}}) {
+            QString id;
+            for (int i = 0; i < r.vault.items()->rowCount(); ++i)
+                if (r.vault.items()->data(r.vault.items()->index(i), ItemModel::TypeRole) == type) {
+                    id = r.vault.items()->data(r.vault.items()->index(i), ItemModel::IdRole).toString();
+                    break;
+                }
+            QVERIFY(!id.isEmpty());
+            auto* shell = qvariant_cast<QQuickItem*>(r.find(u"view"_s)->property("item"));
+            QVERIFY(QMetaObject::invokeMethod(shell, "openItem", QVariant(id)));
+            look(r, shot);
+            if (r.find(u"edit"_s)) {
+                QVERIFY(r.click(r.find(u"edit"_s)));
+                look(r, u"edit-"_s + shot);
+                QVERIFY(r.type(u"name"_s, u"Changed"_s));
+                QTest::keyClick(r.window, Qt::Key_Escape);
+                QTest::qWait(250);
+                if (type == u"login"_s)
+                    look(r, u"discard"_s);
+                QVERIFY(r.click(r.find({}, u"Discard"_s)));
+                QTest::qWait(300);
+            }
+            if (phone)
+                QTest::keyClick(r.window, Qt::Key_Escape);
+        }
+        const auto page = [&](const QString& name, const QString& title) {
+            QVERIFY(r.click(wide ? r.find({}, title) : r.find(u"nav-"_s + name)));
+            look(r, name);
+        };
+        page(u"generator"_s, u"Generator"_s);
+        page(u"settings"_s, u"Settings"_s);
+        r.vault.lock();
+        QTRY_COMPARE(r.vault.phase(), u"locked"_s);
+        look(r, u"locked"_s);
+    }
+    // One account leaves traces on every page, signs out or locks, and none of them survives.
+    void nothingOfAnAccountSurvives_data()
+    {
+        QTest::addColumn<bool>("draft");
+        QTest::addColumn<bool>("signOut");
+        for (const bool draft : {false, true})
+            for (const bool out : {false, true})
+                QTest::addRow("%s, %s", draft ? "draft" : "search", out ? "sign out" : "lock") << draft << out;
+    }
+    void nothingOfAnAccountSurvives()
+    {
+        QFETCH(bool, draft);
+        QFETCH(bool, signOut);
+        const QString mark = u"Bikeshed"_s;
+        UiRig r;
+        r.size(1280, 800);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        const int before = r.vault.items()->count();
+        r.vault.run(u"save"_s, {{u"form"_s, QVariantMap{{u"type"_s, u"login"_s}, {u"name"_s, mark}, {u"notes"_s, mark},
+                                                         {u"login"_s, QVariantMap{{u"username"_s, mark}, {u"password"_s, mark}}}}}});
+        QTRY_COMPARE(r.vault.items()->count(), before + 1);
+        QVERIFY(r.type(u"search"_s, mark));
+        QTRY_COMPARE(r.vault.items()->count(), 1);
+        const QString id = r.vault.items()->data(r.vault.items()->index(0), ItemModel::IdRole).toString();
+        auto* shell = qvariant_cast<QQuickItem*>(r.find(u"view"_s)->property("item"));
+        QVERIFY(QMetaObject::invokeMethod(shell, "openItem", QVariant(id)));
+        QTest::qWait(100);
+        if (draft) {
+            QVERIFY(r.click(r.find(u"edit"_s)));
+            QVERIFY(r.type(u"name"_s, mark + u" draft"_s));
+            QTest::keyClick(r.window, Qt::Key_Escape); // leaves the question on screen
+            QTest::qWait(250);
+            QVERIFY(r.find({}, u"Discard"_s));
+        }
+        r.vault.copyPlain(mark);
+        r.vault.toast(mark);
+        QVERIFY(r.holding(mark).size() > 3);
+        if (signOut)
+            r.vault.run(u"sign_out"_s, {});
+        else
+            r.vault.lock();
+        QTest::qWait(300);
+        QCOMPARE(r.holding(mark), QStringList());
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString());
+        QVERIFY(!r.find({}, u"Discard"_s));
+        if (signOut)
+            r.vault.run(u"start_demo"_s, {});
+        else
+            r.vault.run(u"unlock"_s, {{u"password"_s, u"demo"_s}});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        QTest::qWait(200);
+        QCOMPARE(r.find(u"search"_s)->property("text").toString(), QString());
+        QCOMPARE(r.vault.items()->count(), signOut ? before : before + 1);
+        QVERIFY(!r.find(u"edit"_s)); // no item is open
+        if (signOut)
+            QCOMPARE(r.holding(mark), QStringList());
+    }
+    void typedPasswordGoesWithALock()
+    {
+        UiRig r;
+        r.size(360, 720);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        r.vault.lock();
+        QTRY_VERIFY(r.find(u"unlockPassword"_s));
+        QVERIFY(r.type(u"unlockPassword"_s, u"half typed"_s));
+        r.vault.lockWatcher()->sessionLocked();
+        QCOMPARE(r.find(u"unlockPassword"_s)->property("text").toString(), QString());
+
+        // The screen locks while the vault is opening: it stays shut, and the page can be used again.
+        QVERIFY(r.type(u"unlockPassword"_s, u"demo"_s));
+        QQuickItem* button = r.find(u"unlock"_s);
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked")); // no waiting, or the vault is open before the lock
+        QVERIFY(!button->isEnabled());
+        r.vault.lockWatcher()->sessionLocked();
+        QTest::qWait(500);
+        QCOMPARE(r.vault.phase(), u"locked"_s);
+        QVERIFY(button->isEnabled());
+        QVERIFY(r.type(u"unlockPassword"_s, u"demo"_s));
+        QVERIFY(r.click(button));
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+    }
+    // A Krotri password must never be typed into the self-hosted form.
+    void krotriAddressLocksTheForm()
+    {
+#if KY_BRAND_KROTRI
+        UiRig r;
+        r.size(360, 720);
+        r.vault.start();
+        QVERIFY(r.click(r.find(u"useSelfHosted"_s)));
+        QVERIFY(r.type(u"server"_s, u"vault.example.org"_s));
+        QVERIFY(r.type(u"email"_s, u"sam@example.org"_s));
+        QVERIFY(r.type(u"password"_s, u"typed too early"_s));
+        QVERIFY(r.find(u"password"_s)->isEnabled() && r.find(u"signIn"_s)->isEnabled());
+        QVERIFY(!r.find(u"krotriAddress"_s));
+        for (const QString& own : {u"krotri.app"_s, u"HTTPS://Vault.KROTRI.app.:443/x"_s, u"sam@krotri.app"_s, u"ｋｒｏｔｒｉ.app"_s}) {
+            QVERIFY(r.type(u"server"_s, own));
+            QVERIFY2(r.find(u"krotriAddress"_s), qPrintable(own));
+            QVERIFY2(!r.find(u"password"_s)->isEnabled() && !r.find(u"email"_s)->isEnabled() && !r.find(u"signIn"_s)->isEnabled(), qPrintable(own));
+            QCOMPARE(r.find(u"password"_s)->property("text").toString(), QString());
+        }
+        for (const QString& other : {u"notkrotri.app"_s, u"krotri.app.example.org"_s}) {
+            QVERIFY(r.type(u"server"_s, other));
+            QVERIFY2(r.find(u"password"_s)->isEnabled() && !r.find(u"krotriAddress"_s), qPrintable(other));
+        }
+        QVERIFY(r.type(u"password"_s, u"secret"_s));
+        QVERIFY(r.click(r.find(u"signInBack"_s)));
+        QVERIFY(r.find(u"hostedSignIn"_s) && !r.find(u"password"_s));
+        QVERIFY(r.click(r.find(u"useSelfHosted"_s)));
+        QCOMPARE(r.find(u"password"_s)->property("text").toString(), QString());
+#else
+        QSKIP("only the Krotri build has a hosted account to keep apart");
+#endif
+    }
+    void themesFollowTheBuild()
+    {
+        m_tag = u"1280x800"_s;
+        UiRig r;
+        r.size(1280, 800);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE(r.vault.phase(), u"unlocked"_s);
+        for (const QVariant& pair : r.theme.pairs())
+            for (const QString& s : {u"light"_s, u"dark"_s}) {
+                r.theme.setPair(pair.toMap().value(u"id"_s).toString());
+                r.theme.setScheme(s);
+                QTest::qWait(60);
+                QCOMPARE(r.window->color(), r.theme.bg());
+            }
+    }
+    // Add, edit, search, bin and restore with the mouse and keyboard, as a person would.
+    void editingWorks()
+    {
+        UiRig r;
+        r.size(360, 720);
+        QVERIFY(QTest::qWaitForWindowExposed(r.window));
+        r.vault.start();
+        QVERIFY(r.click(r.find(u"tryDemo"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        const int before = r.vault.items()->count();
+        const int trashed = r.vault.sections().value(u"trashed"_s).toInt();
+        QVERIFY(r.click(r.find(u"add"_s)));
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(250);
+        QVERIFY(!r.find(u"save"_s)); // nothing typed, nothing to ask about
+        QVERIFY(r.click(r.find(u"add"_s)));
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTest::qWait(200);
+        QVERIFY(r.find(u"name"_s)); // refused: no name yet
+        QVERIFY(r.type(u"name"_s, u"Bike shed"_s));
+        QVERIFY(r.type(u"username"_s, u"sam"_s));
+        QVERIFY(r.click(r.find({}, u"Generate password"_s)));
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(250);
+        QVERIFY(r.find({}, u"Discard"_s)); // typed text is not lost without asking
+        QTest::keyClick(r.window, Qt::Key_Escape); // closes the question, not the page
+        QTest::qWait(250);
+        // Changing another control must not undo what was typed.
+        QVERIFY(r.click(r.find({}, u"Favourite"_s)));
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY(!r.find(u"save"_s));
+        QTRY_COMPARE(r.vault.items()->count(), before + 1);
+        QVERIFY(r.find({}, u"Remove from favourites"_s));
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(200);
+        QVERIFY(r.type(u"search"_s, u"bike"_s));
+        QTRY_COMPARE(r.vault.items()->count(), 1);
+        const auto row = r.vault.items()->index(0);
+        QCOMPARE(r.vault.items()->data(row, ItemModel::SubtitleRole).toString(), u"sam"_s);
+        const QString id = r.vault.items()->data(row, ItemModel::IdRole).toString();
+        const QString password = r.vault.get(u"secret"_s, {{u"id"_s, id}, {u"field"_s, u"password"_s}}).value(u"value"_s).toMap().value(u"value"_s).toString();
+        QCOMPARE(password.size(), 20);
+        QVERIFY(r.click(r.find({}, u"Copy password of Bike shed"_s)));
+        QCOMPARE(QGuiApplication::clipboard()->text(), password);
+        auto* list = r.find(u"itemList"_s);
+        QTest::mouseClick(r.window, Qt::LeftButton, {}, list->mapToScene(QPointF(100, 30)).toPoint());
+        QTest::qWait(200);
+        QVERIFY(r.click(r.find({}, u"Move to trash"_s)));
+        QTest::qWait(300);
+        QQuickItem* confirm = nullptr;
+        r.walk(r.window->contentItem(), [&](QQuickItem* i) {
+            if (i->inherits("QQuickAbstractButton") && i->property("text") == u"Move to trash"_s)
+                confirm = i; // the last one is in the dialog on top
+        });
+        QVERIFY(r.click(confirm));
+        QTRY_COMPARE(r.vault.items()->count(), 0);
+        QCOMPARE(r.vault.sections().value(u"trashed"_s).toInt(), trashed + 1);
+    }
+    // A field low on the page must stay in view when the on-screen keyboard takes half the window.
+    void focusedFieldStaysVisible()
+    {
+        UiRig r;
+        r.size(360, 720);
+        QVERIFY(QTest::qWaitForWindowExposed(r.window));
+        r.vault.start();
+        QVERIFY(r.click(r.find(u"tryDemo"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        QVERIFY(r.click(r.find(u"add"_s)));
+        QTest::qWait(200);
+        for (int i = 0; i < 9; ++i) {
+            QTest::keyClick(r.window, Qt::Key_Tab);
+            QTest::qWait(30);
+            r.size(360, 380);
+            QQuickItem* f = r.window->activeFocusItem();
+            QVERIFY(f);
+            const QRectF at = f->mapRectToScene(QRectF(0, 0, f->width(), f->height()));
+            QVERIFY2(at.top() >= 0 && at.bottom() <= 380, qPrintable(u"step %1 (%2): %3 to %4"_s.arg(i).arg(QLatin1String(f->metaObject()->className())).arg(at.top()).arg(at.bottom())));
+            r.size(360, 720);
+        }
+    }
+    void lockWipesTheScreen()
+    {
+        UiRig r;
+        r.size(1280, 800);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE(r.vault.phase(), u"unlocked"_s);
+        QVERIFY(r.click(r.find({}, u"Lock now"_s)));
+        QTRY_VERIFY(r.find(u"unlockPassword"_s));
+        QVERIFY(!r.find(u"itemList"_s));
+        for (const char c : {'d', 'e', 'm', 'o'})
+            QTest::keyClick(r.window, c);
+        QTest::keyClick(r.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+    }
+};
+KV_UI_MAIN(UiTest)
+#include "UiTest.moc"

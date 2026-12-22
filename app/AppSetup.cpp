@@ -1,0 +1,38 @@
+#include "AppSetup.h"
+
+#include "Brand.h"
+#include "IconProvider.h"
+#include "Theme.h"
+#include "VaultController.h"
+
+#include <KLocalizedQmlContext>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+
+void loadFonts()
+{
+    QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/SpaceGrotesk-VariableFont_wght.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/IBMPlexMono-Regular.ttf"));
+    QFont f(QStringLiteral("Space Grotesk"));
+    f.setPixelSize(15);
+    QGuiApplication::setFont(f);
+}
+
+void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& theme)
+{
+    KLocalization::setupLocalizedContext(&engine);
+    engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
+    QQmlEngine::setObjectOwnership(vault.items(), QQmlEngine::CppOwnership);
+    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Vault", &vault);
+    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Theme", &theme);
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("brand"),
+        QVariantMap{{QStringLiteral("krotri"), bool(KY_BRAND_KROTRI)},
+                    {QStringLiteral("name"), QStringLiteral(KY_BRAND_NAME)},
+                    {QStringLiteral("operatorLine"), QStringLiteral(KY_BRAND_OPERATOR_LINE)},
+                    {QStringLiteral("eula"), QStringLiteral(KY_BRAND_EULA_URL)},
+                    {QStringLiteral("privacy"), QStringLiteral(KY_BRAND_PRIVACY_URL)},
+                    {QStringLiteral("version"), QStringLiteral(KYVAULT_VERSION)}});
+}

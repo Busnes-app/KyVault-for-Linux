@@ -1,0 +1,130 @@
+// Signs in to a disposable loopback server through the real screens. Run by scripts/test-server.sh,
+// after the core's `register_for_ui` test has made the account.
+#include "UiRig.h"
+
+class LiveTest : public QObject
+{
+    Q_OBJECT
+    // The account's server is on every main screen. KY_SHOTS=<folder> also writes pictures.
+    static void look(UiRig& r, const QString& name)
+    {
+        QTest::qWait(250);
+        const QStringList bad = r.audit();
+        QVERIFY2(bad.isEmpty(), qPrintable(bad.join(u'\n')));
+        const QString dir = qEnvironmentVariable("KY_SHOTS");
+        if (!dir.isEmpty())
+            QVERIFY(r.window->grabWindow().save(dir + u"/vault-account-"_s + name + u".png"_s));
+    }
+    static bool showsServer(UiRig& r)
+    {
+        const QQuickItem* i = r.find(u"accountServer"_s);
+        return i && i->property("text").toString().contains(r.vault.server()) && r.vault.server().startsWith(qEnvironmentVariable("KY_TEST_SERVER"));
+    }
+private Q_SLOTS:
+    void signInWriteSyncAndReopen()
+    {
+        const QString server = qEnvironmentVariable("KY_TEST_SERVER");
+        UiRig r;
+        r.size(360, 720);
+        QVERIFY(QTest::qWaitForWindowExposed(r.window));
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+#if KY_BRAND_KROTRI
+        QVERIFY(r.click(r.find(u"useSelfHosted"_s)));
+#endif
+        QVERIFY(r.type(u"server"_s, server));
+        QVERIFY(r.type(u"email"_s, u"ui@example.com"_s));
+        QVERIFY(r.type(u"password"_s, u"wrong password here"_s));
+        QVERIFY(r.click(r.find(u"signIn"_s)));
+        QTRY_VERIFY_WITH_TIMEOUT(r.find(u"signIn"_s)->isEnabled(), 30000);
+        QCOMPARE(r.vault.phase(), u"signed_out"_s);
+        QVERIFY(r.type(u"password"_s, u"correct horse battery staple"_s));
+        QVERIFY(r.click(r.find(u"signIn"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 30000);
+        QVERIFY(!r.vault.demo());
+        QVERIFY(!r.vault.memoryOnly());
+
+        QVERIFY(r.click(r.find(u"add"_s)));
+        QVERIFY(r.type(u"name"_s, u"Over the wire"_s));
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY_WITH_TIMEOUT(!r.find(u"save"_s), 15000);
+        r.vault.sync(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.vault.syncing(), 15000);
+        QCOMPARE(r.vault.items()->count(), 1);
+        QVERIFY(!r.vault.offline());
+
+        QTest::keyClick(r.window, Qt::Key_Escape); // from the new item back to the list
+        QTest::qWait(200);
+        for (const auto& [w, h, scheme] : {std::tuple{360, 720, u"light"_s}, {360, 720, u"dark"_s}, {1280, 800, u"light"_s}, {1280, 800, u"dark"_s}}) {
+            const QString tag = u"-%1x%2-%3"_s.arg(w).arg(h).arg(scheme);
+            r.theme.setScheme(scheme);
+            r.size(w, h);
+            if (w < 960) {
+                QVERIFY(r.click(r.find(u"menu"_s)));
+                QTest::qWait(400);
+            }
+            QVERIFY(showsServer(r));
+            look(r, (w < 960 ? u"menu"_s : u"list"_s) + tag);
+            if (w < 960) {
+                QTest::keyClick(r.window, Qt::Key_Escape);
+                QTest::qWait(400);
+            }
+            QVERIFY(r.click(w < 960 ? r.find(u"nav-settings"_s) : r.find({}, u"Settings"_s)));
+            look(r, u"settings"_s + tag);
+            r.vault.lock();
+            QTRY_COMPARE(r.vault.phase(), u"locked"_s);
+            QTRY_VERIFY(showsServer(r));
+            look(r, u"locked"_s + tag);
+            QVERIFY(r.type(u"unlockPassword"_s, u"correct horse battery staple"_s));
+            QVERIFY(r.click(r.find(u"unlock"_s)));
+            QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 30000);
+        }
+
+        // Closing and opening the app: locked, and the password opens the stored copy.
+        QTRY_VERIFY(QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
+        QVERIFY(!r.store.value.isEmpty());
+        QVERIFY(!r.store.value.contains("correct horse"));
+        VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        again.start();
+        QTRY_COMPARE(again.phase(), u"locked"_s);
+        again.run(u"unlock"_s, {{u"password"_s, u"correct horse battery staple"_s}});
+        QTRY_COMPARE_WITH_TIMEOUT(again.phase(), u"unlocked"_s, 30000);
+        QCOMPARE(again.items()->count(), 1);
+        again.run(u"sign_out"_s, {});
+        QTRY_COMPARE(again.phase(), u"signed_out"_s);
+        QVERIFY(r.store.value.isEmpty());
+        QVERIFY(!QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
+
+        // Another account on the same app: nothing of the first one is left.
+        QCOMPARE(r.vault.phase(), u"unlocked"_s);
+        r.vault.run(u"sign_out"_s, {});
+        QTest::qWait(300);
+        for (const QString& trace : {u"ui@example.com"_s, u"Over the wire"_s})
+            QCOMPARE(r.holding(trace), QStringList());
+#if KY_BRAND_KROTRI
+        QVERIFY(r.click(r.find(u"useSelfHosted"_s)));
+#endif
+        QVERIFY(r.type(u"email"_s, u"second@example.com"_s));
+        QVERIFY(r.type(u"password"_s, u"correct horse battery staple"_s));
+        QVERIFY(r.click(r.find(u"signIn"_s))); // the server's address is remembered, the email is not
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 30000);
+        QCOMPARE(r.vault.items()->count(), 0);
+        for (const QString& trace : {u"ui@example.com"_s, u"Over the wire"_s})
+            QCOMPARE(r.holding(trace), QStringList());
+        QVERIFY(r.store.value.contains("second@example.com") && !r.store.value.contains("ui@example.com"));
+        QVERIFY2(uiWarnings.isEmpty(), qPrintable(uiWarnings.join(u'\n')));
+    }
+};
+int main(int argc, char** argv)
+{
+    if (!qEnvironmentVariableIsSet("KY_TEST_SERVER"))
+        return 77;
+    qInstallMessageHandler(collectWarnings);
+    QGuiApplication app(argc, argv);
+    KLocalizedString::setApplicationDomain("kyvault");
+    QQuickStyle::setStyle(u"Basic"_s);
+    loadFonts();
+    LiveTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+#include "LiveTest.moc"

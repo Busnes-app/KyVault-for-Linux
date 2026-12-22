@@ -7,6 +7,9 @@ The app as a whole is GPL-3.0-only ([LICENSE](../LICENSE)). It contains:
 | Bitwarden SDK, built from source without its `bitwarden_license/` folder | GPL-3.0-only (of the two licences offered) | [LICENSE](../LICENSE), [upstream](https://github.com/bitwarden/sdk-internal/blob/main/LICENSE) |
 | Other Rust crates | MIT, Apache-2.0, BSD, ISC, Unicode, Zlib, MPL-2.0 and similar | [docs/RUST-CRATES.md](../docs/RUST-CRATES.md); full texts in the Flatpak, `rust-crates.txt` |
 | QtKeychain 0.18.0 | BSD-3-Clause | [QtKeychain-BSD-3-Clause.txt](QtKeychain-BSD-3-Clause.txt) |
+| Space Grotesk font | OFL-1.1 | [SpaceGrotesk-OFL.txt](SpaceGrotesk-OFL.txt) |
+| IBM Plex Mono font | OFL-1.1 | [IBMPlexMono-OFL.txt](IBMPlexMono-OFL.txt) |
+| Lucide icons | ISC, partly MIT | [Lucide-ISC.md](Lucide-ISC.md) |
 | Themes, brand data and app icons from ky-ui | MIT; names and logos are trademarks | [ky-ui-MIT.txt](ky-ui-MIT.txt) |
 
 Qt 6 and KDE Frameworks 6 (LGPL) and libsecret (LGPL) are not in the package. The app uses the shared copies in
