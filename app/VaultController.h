@@ -1,0 +1,111 @@
+#pragma once
+#include "ClipboardGuard.h"
+#include "CoreClient.h"
+#include "ItemModel.h"
+#include "LockWatcher.h"
+#include "SecretStore.h"
+
+#include <QJSValue>
+#include <QObject>
+#include <QSettings>
+#include <QTimer>
+#include <QVariantMap>
+
+// The one object QML talks to. Secrets reach QML only when the user reveals or edits them.
+class VaultController : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QString phase READ phase NOTIFY statusChanged) // starting, signed_out, locked, unlocked
+    Q_PROPERTY(bool demo READ demo NOTIFY statusChanged)
+    Q_PROPERTY(QString email READ email NOTIFY statusChanged)
+    Q_PROPERTY(QString server READ server NOTIFY statusChanged)
+    Q_PROPERTY(QDateTime syncedAt READ syncedAt NOTIFY statusChanged)
+    Q_PROPERTY(int unreadable READ unreadable NOTIFY statusChanged)
+    Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
+    Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
+    Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
+    Q_PROPERTY(QString notice READ notice NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap sections READ sections NOTIFY contentsChanged)
+    Q_PROPERTY(ItemModel* items READ items CONSTANT)
+    Q_PROPERTY(int lockMinutes READ lockMinutes WRITE setLockMinutes NOTIFY settingsChanged)
+    Q_PROPERTY(int clipboardSeconds READ clipboardSeconds WRITE setClipboardSeconds NOTIFY settingsChanged)
+    Q_PROPERTY(QString lastServer READ lastServer NOTIFY settingsChanged)
+    Q_PROPERTY(QString lastEmail READ lastEmail NOTIFY settingsChanged)
+public:
+    VaultController(const QString& dataDir, SecretStore* store, QSettings* settings, QObject* parent = nullptr);
+
+    QString phase() const { return m_starting ? QStringLiteral("starting") : m_status.value(QLatin1String("phase")).toString(); }
+    bool demo() const { return m_status.value(QLatin1String("demo")).toBool(); }
+    QString email() const { return m_status.value(QLatin1String("email")).toString(); }
+    QString server() const { return m_status.value(QLatin1String("server")).toString(); }
+    QDateTime syncedAt() const;
+    int unreadable() const { return m_status.value(QLatin1String("unreadable")).toInt(); }
+    bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
+    bool offline() const { return m_offline; }
+    bool syncing() const { return m_syncing; }
+    QString notice() const { return m_notice; }
+    QVariantMap sections() const { return m_sections; }
+    ItemModel* items() { return &m_items; }
+    int lockMinutes() const;
+    void setLockMinutes(int minutes);
+    int clipboardSeconds() const;
+    void setClipboardSeconds(int seconds);
+    QString lastServer() const;
+    QString lastEmail() const;
+    LockWatcher* lockWatcher() { return &m_lock; }
+
+    // Reads the keyring; the sign-in or lock screen follows.
+    void start();
+    Q_INVOKABLE void continueWithoutKeyring();
+
+    // Slow commands. The callback gets {ok, value, code, text, providers}.
+    Q_INVOKABLE void run(const QString& method, const QVariantMap& params, const QJSValue& callback = {});
+    // Quick local queries; returns the same shape.
+    Q_INVOKABLE QVariantMap get(const QString& method, const QVariantMap& params = {}) const;
+    Q_INVOKABLE void filter(const QString& section, const QString& id, const QString& query);
+    Q_INVOKABLE void lock();
+    Q_INVOKABLE void sync(bool force);
+    Q_INVOKABLE void copyField(const QString& id, const QString& field);
+    Q_INVOKABLE void copyCode(const QString& id);
+    Q_INVOKABLE void copySecretText(const QString& text);
+    Q_INVOKABLE void copyPlain(const QString& text);
+    Q_INVOKABLE bool openUrl(const QString& url) const;
+
+Q_SIGNALS:
+    void statusChanged();
+    void contentsChanged();
+    void settingsChanged();
+    void toast(const QString& text);
+    // The vault was locked or the account left: pages drop what was typed, the toast goes.
+    void forgotten();
+
+private:
+    QVariantMap toMap(const CoreClient::Reply& r) const;
+    QString errorText(const CoreClient::Reply& r) const;
+    void refresh();
+    void forget(bool signedOut);
+    void signOut(const QJSValue& callback);
+    void reply(const QJSValue& callback, const QVariantMap& map);
+    void storeSession();
+    void noteEndedSession(const CoreClient::Reply& r);
+    void finishStart();
+
+    CoreClient m_core;
+    SecretStore* m_store;
+    QSettings* m_settings;
+    ClipboardGuard m_clipboard;
+    LockWatcher m_lock;
+    ItemModel m_items;
+    QTimer m_poll;
+    QJsonObject m_status;
+    QVariantMap m_sections;
+    QVariantMap m_filter;
+    QString m_deviceId;
+    QString m_notice;
+    int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown
+    int m_account = 0; // moves when the account ends
+    bool m_starting = true;
+    bool m_memoryOnly = false;
+    bool m_offline = false;
+    bool m_syncing = false;
+};

@@ -1,0 +1,189 @@
+// The controller over the real core, on demo data and with a fake keyring.
+#include "Brand.h"
+#include "FakeStore.h"
+#include "VaultController.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QGuiApplication>
+#include <QJSEngine>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace Qt::StringLiterals;
+
+class ControllerTest : public QObject
+{
+    Q_OBJECT
+    struct Rig
+    {
+        QTemporaryDir dir;
+        FakeStore store;
+        QSettings settings{dir.filePath(u"settings.ini"_s), QSettings::IniFormat};
+        VaultController vault{dir.filePath(u"data"_s), &store, &settings};
+        void demo()
+        {
+            vault.start();
+            vault.run(u"start_demo"_s, {});
+            QTRY_COMPARE(vault.phase(), u"unlocked"_s);
+        }
+    };
+    static QString idOf(VaultController& v, const QString& type)
+    {
+        for (int i = 0; i < v.items()->rowCount(); ++i)
+            if (v.items()->data(v.items()->index(i), ItemModel::TypeRole) == type)
+                return v.items()->data(v.items()->index(i), ItemModel::IdRole).toString();
+        return {};
+    }
+
+private Q_SLOTS:
+    void demoLeavesNothingBehind()
+    {
+        Rig r;
+        QCOMPARE(r.vault.phase(), u"starting"_s);
+        r.demo();
+        QVERIFY(r.vault.demo());
+        QVERIFY(r.vault.items()->count() > 0);
+        r.vault.run(u"set_favorite"_s, {{u"id"_s, idOf(r.vault, u"card"_s)}, {u"on"_s, true}});
+        QTest::qWait(100);
+        r.vault.lock();
+        QCOMPARE(r.vault.phase(), u"locked"_s);
+        QCOMPARE(r.vault.items()->count(), 0);
+        QVERIFY(r.store.value.isEmpty());
+        QVERIFY(!QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
+        QCOMPARE(r.settings.allKeys(), QStringList());
+    }
+    void lockClearsTheClipboardAndNeedsThePassword()
+    {
+        Rig r;
+        r.demo();
+        r.vault.copyField(idOf(r.vault, u"login"_s), u"password"_s);
+        QVERIFY(!QGuiApplication::clipboard()->text().isEmpty());
+        r.vault.lockWatcher()->prepareForSleep(true);
+        QCOMPARE(r.vault.phase(), u"locked"_s);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString());
+        QCOMPARE(r.vault.get(u"list"_s).value(u"code"_s), u"locked"_s);
+        QSignalSpy spy(&r.vault, &VaultController::statusChanged);
+        r.vault.run(u"unlock"_s, {{u"password"_s, u"wrong"_s}});
+        QVERIFY(spy.wait(20000));
+        QCOMPARE(r.vault.phase(), u"locked"_s);
+        r.vault.run(u"unlock"_s, {{u"password"_s, u"demo"_s}});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+    }
+    void signingOutLeavesNothingForTheNextAccount()
+    {
+        Rig r;
+        r.settings.setValue(u"lastEmail"_s, u"first@example.com"_s);
+        r.demo();
+        const int all = r.vault.items()->count();
+        r.vault.filter(u"all"_s, {}, u"shop"_s);
+        QCOMPARE(r.vault.items()->count(), 1);
+        for (const bool secret : {true, false}) {
+            secret ? r.vault.copyField(idOf(r.vault, u"login"_s), u"password"_s) : r.vault.copyPlain(u"robin@example.com"_s);
+            QVERIFY(!QGuiApplication::clipboard()->text().isEmpty());
+            QSignalSpy forgotten(&r.vault, &VaultController::forgotten);
+            r.vault.run(u"sign_out"_s, {});
+            QCOMPARE(r.vault.phase(), u"signed_out"_s); // at once, not after the network
+            QCOMPARE(forgotten.count(), 1);
+            QCOMPARE(QGuiApplication::clipboard()->text(), QString());
+            QCOMPARE(r.vault.items()->count(), 0);
+            QVERIFY(r.vault.sections().isEmpty());
+            QCOMPARE(r.vault.lastEmail(), QString());
+            r.vault.run(u"start_demo"_s, {});
+            QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+            QCOMPARE(r.vault.items()->count(), all); // not the last account's search
+        }
+    }
+    void lateRepliesAreNotShown_data()
+    {
+        QTest::addColumn<bool>("signOut");
+        QTest::newRow("after a lock") << false;
+        QTest::newRow("after a sign-out") << true;
+    }
+    void lateRepliesAreNotShown()
+    {
+        QFETCH(bool, signOut);
+        Rig r;
+        QJSEngine js;
+        QJSEngine::setObjectOwnership(&r.vault, QJSEngine::CppOwnership);
+        js.globalObject().setProperty(u"vault"_s, js.newQObject(&r.vault));
+        const QJSValue seen = js.evaluate(u"var n = 0; (function(reply) { n++ })"_s);
+        r.demo();
+        r.vault.run(u"save_folder"_s, {{u"name"_s, u"In time"_s}}, seen);
+        QTRY_COMPARE(js.evaluate(u"n"_s).toInt(), 1);
+        r.vault.run(u"save_folder"_s, {{u"name"_s, u"Too late"_s}}, seen);
+        signOut ? r.vault.run(u"sign_out"_s, {}) : r.vault.lock(); // before the reply can arrive
+        QTest::qWait(500);
+        QCOMPARE(js.evaluate(u"n"_s).toInt(), 1);
+    }
+    void lockWinsOverARunningUnlock()
+    {
+        Rig r;
+        r.demo();
+        r.vault.lock();
+        r.vault.run(u"unlock"_s, {{u"password"_s, u"demo"_s}});
+        r.vault.lockWatcher()->sessionLocked();
+        QTest::qWait(1500);
+        QCOMPARE(r.vault.phase(), u"locked"_s);
+    }
+    void rowsCarryNoSecrets()
+    {
+        Rig r;
+        r.demo();
+        const auto roles = r.vault.items()->roleNames().values();
+        QCOMPARE(QSet<QByteArray>(roles.begin(), roles.end()),
+                 (QSet<QByteArray>{"itemId", "name", "subtitle", "itemType", "favorite", "shared", "hasPassword", "hasTotp"}));
+        const QVariantMap item = r.vault.get(u"item"_s, {{u"id"_s, idOf(r.vault, u"login"_s)}});
+        QVERIFY(item.value(u"ok"_s).toBool());
+        QVERIFY(!item.value(u"value"_s).toMap().contains(u"password"_s));
+    }
+    void settingsAreClamped()
+    {
+        Rig r;
+        r.settings.setValue(u"lockMinutes"_s, 0);
+        QCOMPARE(r.vault.lockMinutes(), 1);
+        r.settings.setValue(u"lockMinutes"_s, 99999);
+        QCOMPARE(r.vault.lockMinutes(), 240);
+        r.settings.setValue(u"clipboardSeconds"_s, -1);
+        QCOMPARE(r.vault.clipboardSeconds(), 10);
+    }
+    void onlyWebAddressesAreOpened()
+    {
+        Rig r;
+        for (const QString& bad : {u"file:///etc/passwd"_s, u"javascript:alert(1)"_s, u"androidapp://x"_s, u"smb://host/x"_s, QString()})
+            QVERIFY2(!r.vault.openUrl(bad), qPrintable(bad));
+    }
+    void plainHttpAndKrotriAddressesAreRefused()
+    {
+        Rig r;
+        r.vault.start();
+        const auto code = [&](const QString& server) {
+            return r.vault.get(u"sign_in"_s, {{u"server"_s, server}, {u"email"_s, u"a@example.com"_s}, {u"password"_s, u"x"_s}}).value(u"code"_s).toString();
+        };
+        QCOMPARE(code(u"http://example.com"_s), u"bad_address"_s);
+#if KY_BRAND_KROTRI
+        QCOMPARE(code(u"http://127.0.0.1:9"_s), u"bad_address"_s); // the loopback test path is not in this build
+        QCOMPARE(code(u"https://krotri.app"_s), u"krotri_address"_s);
+#endif
+    }
+    void silentKeyringCanBeSkipped()
+    {
+        Rig r;
+        r.store.silent = true;
+        r.vault.start();
+        QCOMPARE(r.vault.phase(), u"starting"_s);
+        r.vault.continueWithoutKeyring();
+        QCOMPARE(r.vault.phase(), u"signed_out"_s);
+    }
+    void brokenStoredSessionIsDropped()
+    {
+        Rig r;
+        r.store.value = "{\"nonsense\":1}";
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        QVERIFY(r.store.value.isEmpty());
+    }
+};
+QTEST_MAIN(ControllerTest)
+#include "ControllerTest.moc"
