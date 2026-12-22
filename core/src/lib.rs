@@ -12,7 +12,10 @@ compile_error!("the Krotri build must not contain the loopback test path");
 
 pub mod cache;
 pub mod data;
+pub mod demo;
 pub mod error;
+pub mod item;
+pub mod keys;
 pub mod net;
 pub mod tls;
 
