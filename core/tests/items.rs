@@ -2,6 +2,7 @@
 
 use bitwarden_vault::{CipherView, VaultClientExt};
 use kyvault_core::{demo, error::Error, item, keys::unlock_client};
+use serde_json::json;
 
 async fn views() -> Vec<CipherView> {
     let (data, _) = demo::create().await.expect("sample data");
@@ -16,7 +17,10 @@ async fn views() -> Vec<CipherView> {
 #[tokio::test]
 async fn wrong_password_opens_nothing() {
     let (data, _) = demo::create().await.expect("sample data");
-    assert_eq!(unlock_client(&data, "wrong").await.err(), Some(Error::WrongPassword));
+    assert_eq!(
+        unlock_client(&data, "wrong").await.err(),
+        Some(Error::WrongPassword)
+    );
 }
 
 #[tokio::test]
@@ -25,13 +29,43 @@ async fn rows_and_details_carry_no_secret() {
     assert_eq!(views.len(), 7);
     let mut found = 0;
     for v in &views {
-        let shown = format!("{}{}{}", item::summary(v), item::detail(v, true), item::search_text(v));
+        let shown = format!(
+            "{}{}{}",
+            item::summary(v),
+            item::detail(v, true),
+            item::search_text(v)
+        );
         for field in ["password", "number", "code", "passportNumber", "field:1"] {
             if let Ok(secret) = item::secret(v, field) {
-                assert!(!shown.contains(&format!("\"{secret}\"")), "{} shows {field}", v.name);
+                assert!(
+                    !shown.contains(&format!("\"{secret}\"")),
+                    "{} shows {field}",
+                    v.name
+                );
                 found += 1;
             }
         }
     }
     assert!(found >= 8, "only {found} secrets were looked for");
+}
+
+#[tokio::test]
+async fn a_protected_item_shows_only_its_list_row_before_the_password() {
+    let views = views().await;
+    let v = views.iter().find(|v| v.name == "Project board");
+    let v = v.expect("the item with the reprompt");
+    let mut row = item::summary(v);
+    for (name, value) in [
+        ("editable", json!(true)),
+        ("viewPassword", json!(true)),
+        ("needsReprompt", json!(true)),
+        ("base", json!(item::base(v))),
+    ] {
+        row[name] = value;
+    }
+    assert_eq!(item::detail(v, false), row);
+    assert_eq!(
+        item::detail(v, true)["uris"],
+        json!(["https://board.example.org"])
+    );
 }

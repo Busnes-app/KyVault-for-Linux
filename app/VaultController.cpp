@@ -25,6 +25,7 @@ VaultController::VaultController(const QString& dataDir, SecretStore* store, QSe
     , m_store(store)
     , m_settings(settings)
     , m_clipboard(QGuiApplication::clipboard())
+    , m_dataDir(dataDir)
     , m_deviceId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     m_lock.setTimeoutMinutes(lockMinutes());
@@ -82,13 +83,17 @@ void VaultController::start()
             return; // the user chose to continue without the keyring
         if (result == SecretStore::Result::Unavailable)
             m_memoryOnly = true;
+        if (result == SecretStore::Result::NotFound)
+            dropCopy(); // nothing can open it any more
         if (result != SecretStore::Result::Ok) {
             finishStart();
             return;
         }
         m_core.call("restore", QJsonDocument::fromJson(value).object(), [this](const CoreClient::Reply& r) {
-            if (!r.ok() && r.error != QLatin1String("superseded"))
+            if (!r.ok() && r.error != QLatin1String("superseded")) {
                 m_store->remove([](SecretStore::Result) {});
+                dropCopy();
+            }
             finishStart();
         });
     });
@@ -98,6 +103,12 @@ void VaultController::continueWithoutKeyring()
 {
     m_memoryOnly = true;
     finishStart();
+}
+
+// The offline copy without its key is of no use. The core says in its status when it cannot delete it.
+void VaultController::dropCopy()
+{
+    m_core.callSync("persist", {{QStringLiteral("on"), false}});
 }
 
 void VaultController::finishStart()
@@ -124,10 +135,19 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
         {QStringLiteral("read_only"), ki18n("You can use this item but not see or change it.")},
         {QStringLiteral("reprompt"), ki18n("Enter your master password to see this item.")},
         {QStringLiteral("krotri_address"), ki18n("That address belongs to Krotri. Go back and use Krotri Account. Never type your Krotri password here.")},
+        {QStringLiteral("conflict"), ki18n("This item changed in the meantime, so nothing was done. Look at it again first.")},
+        {QStringLiteral("kdf"), ki18n("The server asks for password settings this app does not accept, so nothing was sent.")},
+        {QStringLiteral("too_large"), ki18n("The server's answer was too large.")},
+        {QStringLiteral("account_removed"), ki18n("The server says that this account no longer exists.")},
+        {QStringLiteral("account_disabled"), ki18n("The server says that this account is switched off. Ask the person who runs it.")},
+        {QStringLiteral("email_not_verified"), ki18n("Confirm your email address in the web vault first.")},
+        {QStringLiteral("sso_required"), ki18n("Your organisation wants single sign-on. That is not possible here yet.")},
+        {QStringLiteral("too_many_requests"), ki18n("Too many attempts. Wait a minute, then try again.")},
         {QStringLiteral("superseded"), ki18n("Something changed in the meantime. Try again.")},
     };
+    // Only the number. A server's own words are not this app's, and could say anything.
     if (r.error == QLatin1String("server"))
-        return i18n("The server said: %1", r.message);
+        return i18n("The server refused this (error %1).", r.message);
     if (r.error == QLatin1String("invalid")) {
         if (r.message == QLatin1String("name"))
             return i18n("Give it a name.");
@@ -158,7 +178,7 @@ QVariantMap VaultController::toMap(const CoreClient::Reply& r) const
             {QStringLiteral("providers"), r.detail.value(QLatin1String("providers")).toVariant()}};
 }
 
-QVariantMap VaultController::get(const QString& method, const QVariantMap& params) const
+QVariantMap VaultController::get(const QString& method, const QVariantMap& params)
 {
     return toMap(m_core.callSync(method.toLatin1().constData(), QJsonObject::fromVariantMap(params)));
 }
@@ -211,7 +231,7 @@ void VaultController::noteEndedSession(const CoreClient::Reply& r)
 // Done before this returns, so no request still running can keep the account on screen.
 void VaultController::signOut(const QJSValue& callback)
 {
-    const CoreClient::Reply r = m_core.callSync("sign_out");
+    const CoreClient::Reply r = m_core.callSync("sign_out", {{QStringLiteral("wait"), false}});
     m_store->remove([](SecretStore::Result) {});
     m_settings->remove(kEmailKey);
     refresh();
@@ -247,7 +267,10 @@ void VaultController::storeSession()
             return; // about an account that has left since
         m_memoryOnly = result != SecretStore::Result::Ok;
         // The cache on disk exists only while its key is safely in the keyring.
-        m_core.call("persist", {{QStringLiteral("on"), !m_memoryOnly}}, [this](const CoreClient::Reply&) { refresh(); });
+        m_core.call("persist", {{QStringLiteral("on"), !m_memoryOnly}}, [this](const CoreClient::Reply&) {
+            storeSession(); // the first copy has a version now, and the keyring has to know it
+            refresh();
+        });
     });
 }
 
@@ -283,8 +306,11 @@ void VaultController::lock()
         return;
     // Also when already locked or signed out: an unlock or sign-in that is still running must not
     // open the vault behind the screen lock, and a typed password must not wait in its field.
-    m_core.callSync("lock");
+    // The vault closes at once. Deriving a key cannot be stopped, so that may take a moment longer.
+    const auto r = m_core.callSync("lock", {{QStringLiteral("wait"), false}});
     refresh();
+    if (r.value.toObject().value(QLatin1String("settling")).toBool())
+        m_core.call("settle", {}, [this](const CoreClient::Reply&) { refresh(); });
     Q_EMIT forgotten();
 }
 

@@ -21,6 +21,10 @@ class VaultController : public QObject
     Q_PROPERTY(QString server READ server NOTIFY statusChanged)
     Q_PROPERTY(QDateTime syncedAt READ syncedAt NOTIFY statusChanged)
     Q_PROPERTY(int unreadable READ unreadable NOTIFY statusChanged)
+    Q_PROPERTY(int unreadablePlaces READ unreadablePlaces NOTIFY statusChanged) // folders, collections, organisations
+    Q_PROPERTY(bool removed READ removed NOTIFY statusChanged) // the server says that the account no longer exists
+    Q_PROPERTY(bool settling READ settling NOTIFY statusChanged) // locked, but work with keys has not ended yet
+    Q_PROPERTY(QString remains READ remains NOTIFY statusChanged) // the folder with a copy that could not be deleted
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
     Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
@@ -40,6 +44,10 @@ public:
     QString server() const { return m_status.value(QLatin1String("server")).toString(); }
     QDateTime syncedAt() const;
     int unreadable() const { return m_status.value(QLatin1String("unreadable")).toInt(); }
+    int unreadablePlaces() const { return m_status.value(QLatin1String("unreadablePlaces")).toInt(); }
+    bool removed() const { return m_status.value(QLatin1String("removed")).toBool(); }
+    bool settling() const { return m_status.value(QLatin1String("settling")).toBool(); }
+    QString remains() const { return m_status.value(QLatin1String("copyRemains")).toBool() ? m_dataDir : QString(); }
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
     bool offline() const { return m_offline; }
     bool syncing() const { return m_syncing; }
@@ -61,7 +69,7 @@ public:
     // Slow commands. The callback gets {ok, value, code, text, providers}.
     Q_INVOKABLE void run(const QString& method, const QVariantMap& params, const QJSValue& callback = {});
     // Quick local queries; returns the same shape.
-    Q_INVOKABLE QVariantMap get(const QString& method, const QVariantMap& params = {}) const;
+    Q_INVOKABLE QVariantMap get(const QString& method, const QVariantMap& params = {});
     Q_INVOKABLE void filter(const QString& section, const QString& id, const QString& query);
     Q_INVOKABLE void lock();
     Q_INVOKABLE void sync(bool force);
@@ -89,6 +97,7 @@ private:
     void storeSession();
     void noteEndedSession(const CoreClient::Reply& r);
     void finishStart();
+    void dropCopy();
 
     CoreClient m_core;
     SecretStore* m_store;
@@ -100,6 +109,7 @@ private:
     QJsonObject m_status;
     QVariantMap m_sections;
     QVariantMap m_filter;
+    QString m_dataDir;
     QString m_deviceId;
     QString m_notice;
     int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown

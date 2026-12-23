@@ -5,4 +5,6 @@
 #define KY_BRAND_OPERATOR_LINE "@KY_BRAND_OPERATOR_LINE@"
 #define KY_BRAND_EULA_URL "@KY_BRAND_EULA_URL@"
 #define KY_BRAND_PRIVACY_URL "@KY_BRAND_PRIVACY_URL@"
+// Where the source of this version is offered, as the licence asks.
+#define KYVAULT_SOURCE_URL "https://github.com/Busnes-app/KyVault-for-Linux"
 #define KYVAULT_VERSION "@PROJECT_VERSION@"

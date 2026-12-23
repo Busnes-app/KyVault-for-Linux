@@ -27,12 +27,17 @@ public:
     explicit CoreClient(const QString& dataDir, QObject* parent = nullptr);
     ~CoreClient() override;
 
-    Reply callSync(const char* method, const QJsonObject& params = {}) const;
+    // Both say which state of the vault the caller has seen. After a lock or sign-out the core refuses
+    // what was given before it.
+    Reply callSync(const char* method, QJsonObject params = {});
     void call(const QByteArray& method, QJsonObject params, Handler handler);
     // The session to store when it changed; an empty object means "delete the stored one".
     std::optional<QJsonObject> takeSession() const;
 
 private:
+    QByteArray input(QJsonObject params) const;
+    static Reply exec(const KvCore* core, const char* method, QByteArray& params);
     KvCore* m_core;
+    QJsonValue m_epoch; // of the last status read
     QThreadPool m_pool;
 };

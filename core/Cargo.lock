@@ -2179,6 +2179,7 @@ dependencies = [
  "bitwarden-vault",
  "chrono",
  "hex",
+ "libc",
  "reqwest",
  "rustls",
  "rustls-native-certs",
