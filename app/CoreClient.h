@@ -31,8 +31,13 @@ public:
     // what was given before it.
     Reply callSync(const char* method, QJsonObject params = {});
     void call(const QByteArray& method, QJsonObject params, Handler handler);
-    // The session to store when it changed; an empty object means "delete the stored one".
-    std::optional<QJsonObject> takeSession() const;
+    struct Session
+    {
+        QJsonObject value; // empty: delete the stored one
+        QJsonValue account; // whose it is, for `persist`
+    };
+    // The session to store, when it changed.
+    std::optional<Session> takeSession() const;
 
 private:
     QByteArray input(QJsonObject params) const;

@@ -82,7 +82,7 @@ void CoreClient::call(const QByteArray& method, QJsonObject params, Handler hand
     });
 }
 
-std::optional<QJsonObject> CoreClient::takeSession() const
+std::optional<CoreClient::Session> CoreClient::takeSession() const
 {
     char* s = kv_take_session(m_core);
     if (s == nullptr)
@@ -90,5 +90,5 @@ std::optional<QJsonObject> CoreClient::takeSession() const
     QByteArray raw = takeString(s);
     const QJsonObject o = QJsonDocument::fromJson(raw).object();
     wipe(raw);
-    return o.value(QLatin1String("session")).toObject();
+    return Session{o.value(QLatin1String("session")).toObject(), o.value(QLatin1String("account"))};
 }

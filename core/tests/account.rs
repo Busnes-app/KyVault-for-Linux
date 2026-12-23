@@ -78,6 +78,7 @@ async fn account(s: &Server, name: &str) -> (Arc<Engine>, PathBuf) {
         version: 1,
     };
     cache::save(&dir, &key, label, &data).expect("saves");
+    cache::allow_offline(&dir).expect("allows");
     let e = Arc::new(Engine::new(dir.clone()));
     let session = json!({ "server": s.url, "email": demo::EMAIL, "device_id": "d", "refresh_token": "r", "cache_key": key,
         "user_id": data.user_id, "cache_version": 1 });
