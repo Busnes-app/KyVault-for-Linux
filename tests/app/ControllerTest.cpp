@@ -45,8 +45,10 @@ private Q_SLOTS:
         r.demo();
         QVERIFY(r.vault.demo());
         QVERIFY(r.vault.items()->count() > 0);
-        r.vault.run(u"set_favorite"_s, {{u"id"_s, idOf(r.vault, u"card"_s)}, {u"on"_s, true}});
-        QTest::qWait(100);
+        const QString card = idOf(r.vault, u"card"_s);
+        const auto item = [&] { return r.vault.get(u"item"_s, {{u"id"_s, card}}).value(u"value"_s).toMap(); };
+        r.vault.run(u"set_favorite"_s, {{u"id"_s, card}, {u"base"_s, item().value(u"base"_s)}, {u"on"_s, true}});
+        QTRY_VERIFY(item().value(u"favorite"_s).toBool());
         r.vault.lock();
         QCOMPARE(r.vault.phase(), u"locked"_s);
         QCOMPARE(r.vault.items()->count(), 0);
@@ -183,6 +185,42 @@ private Q_SLOTS:
         r.vault.start();
         QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
         QVERIFY(r.store.value.isEmpty());
+    }
+    // A copy whose key is gone is of no use. One whose keyring only does not answer is still wanted.
+    void anUnreadableCopyIsDeletedOrReported()
+    {
+        const auto leftover = [](Rig& r) {
+            QDir().mkpath(r.dir.filePath(u"data"_s));
+            QFile f(r.dir.filePath(u"data/vault.cache"_s));
+            return f.open(QIODevice::WriteOnly) && f.write("sealed") > 0;
+        };
+        const auto left = [](const Rig& r) { return QFile::exists(r.dir.filePath(u"data/vault.cache"_s)); };
+        Rig gone;
+        QVERIFY(leftover(gone));
+        gone.vault.start();
+        QVERIFY(!left(gone));
+        QCOMPARE(gone.vault.remains(), QString());
+
+        Rig broken;
+        QVERIFY(leftover(broken));
+        broken.store.value = "{\"nonsense\":1}";
+        broken.vault.start();
+        QTRY_VERIFY(!left(broken));
+
+        Rig silent;
+        QVERIFY(leftover(silent));
+        silent.store.available = false;
+        silent.vault.start();
+        QVERIFY(left(silent));
+
+        Rig stuck;
+        QVERIFY(leftover(stuck));
+        const QString data = stuck.dir.filePath(u"data"_s);
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::ExeOwner));
+        stuck.vault.start();
+        QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(left(stuck));
+        QCOMPARE(stuck.vault.remains(), data);
     }
 };
 QTEST_MAIN(ControllerTest)
