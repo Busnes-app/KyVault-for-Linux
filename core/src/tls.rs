@@ -16,8 +16,8 @@ use x509_parser::{prelude::*, public_key::PublicKey};
 
 use crate::error::{Error, Result};
 
-/// True when the certificate's own key is at or above the floor. rustls checks signatures, but
-/// rounds RSA sizes, so 2047-bit keys are caught here.
+/// True when the certificate's own key is at or above the floor. The library behind rustls has
+/// its own limits, which may move and do not cover a certificate that it did not need for the chain.
 pub fn key_meets_floor(der: &[u8]) -> bool {
     let Ok((_, cert)) = X509Certificate::from_der(der) else {
         return false;

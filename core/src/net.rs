@@ -14,6 +14,12 @@ const PROTOCOL_VERSION: &str = "2026.11.0";
 /// "Linux desktop" in the protocol's device list.
 const DEVICE_TYPE: &str = "8";
 
+/// The largest answers this app reads. A whole vault comes in one piece; everything else is small.
+/// The text of a login is a few hundred bytes to a few kilobytes, so this is room for far more than
+/// ten thousand of them.
+pub const SYNC_LIMIT: usize = 64 * 1024 * 1024;
+pub const ANSWER_LIMIT: usize = 4 * 1024 * 1024;
+
 /// Everything needed to continue a session. Lives in the desktop keyring or in memory, never in a file.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Session {
@@ -22,6 +28,11 @@ pub struct Session {
     pub device_id: String,
     pub refresh_token: String,
     pub cache_key: String,
+    /// Whose offline copy the key opens, and the version written last: an older file is refused.
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub cache_version: u64,
     #[serde(default)]
     pub two_factor_remember: Option<String>,
     #[serde(skip)]
@@ -81,8 +92,13 @@ pub struct Http(Client);
 
 impl Http {
     pub fn new() -> Result<Self> {
+        Self::with_tls(crate::tls::system_config()?)
+    }
+
+    /// For tests that bring their own authority. The app only uses `new`.
+    pub fn with_tls(config: rustls::ClientConfig) -> Result<Self> {
         let client = Client::builder()
-            .tls_backend_preconfigured(crate::tls::system_config()?)
+            .tls_backend_preconfigured(config)
             .redirect(Policy::none())
             .https_only(!cfg!(feature = "loopback-test"))
             .connect_timeout(Duration::from_secs(15))
@@ -93,8 +109,12 @@ impl Http {
         Ok(Self(client))
     }
 
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<(StatusCode, Value)> {
-        let resp = req
+    async fn send(
+        &self,
+        req: reqwest::RequestBuilder,
+        limit: usize,
+    ) -> Result<(StatusCode, Value)> {
+        let mut resp = req
             .header("Device-Type", DEVICE_TYPE)
             .header("Bitwarden-Client-Name", "desktop")
             .header("Bitwarden-Client-Version", PROTOCOL_VERSION)
@@ -106,7 +126,17 @@ impl Http {
         if status.is_redirection() {
             return Err(Error::NotAVault);
         }
-        let bytes = resp.bytes().await.map_err(|_| Error::Offline)?;
+        // Counted while it arrives: the length a server announces is only a claim.
+        let mut bytes = Vec::new();
+        if resp.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(Error::TooLarge);
+        }
+        while let Some(part) = resp.chunk().await.map_err(|_| Error::Offline)? {
+            if bytes.len() + part.len() > limit {
+                return Err(Error::TooLarge);
+            }
+            bytes.extend_from_slice(&part);
+        }
         Ok((
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
@@ -122,7 +152,10 @@ impl Http {
     pub async fn prelogin(&self, server: &str, email: &str) -> Result<bitwarden_crypto::Kdf> {
         let url = Self::url(server, "identity/accounts/prelogin/password")?;
         let (status, body) = self
-            .send(self.0.post(url).json(&json!({ "email": email })))
+            .send(
+                self.0.post(url).json(&json!({ "email": email })),
+                ANSWER_LIMIT,
+            )
             .await?;
         if status.is_success() {
             // Newer servers nest the values, older ones do not.
@@ -158,19 +191,20 @@ impl Http {
             form.push(("two_factor_remember", u8::from(t.remember).to_string()));
         }
         let url = Self::url(server, "identity/connect/token")?;
-        let (status, body) = self.send(self.0.post(url).form(&form)).await?;
+        let (status, body) = self
+            .send(self.0.post(url).form(&form), ANSWER_LIMIT)
+            .await?;
         if !status.is_success() {
             if let Some(p) = body.get("TwoFactorProviders2").and_then(Value::as_object) {
                 let mut p: Vec<i64> = p.keys().filter_map(|k| k.parse().ok()).collect();
                 p.sort_unstable();
                 return Err(Error::TwoFactorRequired(p));
             }
-            if status == StatusCode::BAD_REQUEST && server_message(&body).is_some() {
-                return Err(match two_factor {
-                    Some(_) => Error::WrongTwoFactor,
-                    None if is_credentials_error(&body) => Error::WrongPassword,
-                    None => plain_error(status, &body),
-                });
+            let refused_code = two_factor.is_some()
+                && status == StatusCode::BAD_REQUEST
+                && server_text(&body).is_some();
+            if refused_code && known_error(status, &body).is_none() {
+                return Err(Error::WrongTwoFactor);
             }
             return Err(plain_error(status, &body));
         }
@@ -182,6 +216,8 @@ impl Http {
             refresh_token: text("refresh_token").ok_or(Error::NotAVault)?,
             access_token: Some(text("access_token").ok_or(Error::NotAVault)?),
             cache_key: crate::cache::new_key(),
+            user_id: String::new(),
+            cache_version: 0,
             two_factor_remember: text("TwoFactorToken"),
         })
     }
@@ -196,7 +232,9 @@ impl Http {
         let url = Self::url(server, "api/two-factor/send-email-login")?;
         let body =
             json!({ "email": email, "masterPasswordHash": hash, "deviceIdentifier": device_id });
-        let (status, body) = self.send(self.0.post(url).json(&body)).await?;
+        let (status, body) = self
+            .send(self.0.post(url).json(&body), ANSWER_LIMIT)
+            .await?;
         if status.is_success() {
             Ok(())
         } else {
@@ -212,7 +250,9 @@ impl Http {
             ("client_id", "desktop"),
             ("refresh_token", s.refresh_token.as_str()),
         ];
-        let (status, body) = self.send(self.0.post(url).form(&form)).await?;
+        let (status, body) = self
+            .send(self.0.post(url).form(&form), ANSWER_LIMIT)
+            .await?;
         if status == StatusCode::UNAUTHORIZED
             || (status == StatusCode::BAD_REQUEST
                 && body.get("error").and_then(Value::as_str) == Some("invalid_grant"))
@@ -248,7 +288,12 @@ impl Http {
             if let Some(b) = body {
                 req = req.json(b);
             }
-            let (status, value) = self.send(req).await?;
+            let limit = if path.starts_with("sync") {
+                SYNC_LIMIT
+            } else {
+                ANSWER_LIMIT
+            };
+            let (status, value) = self.send(req, limit).await?;
             match status {
                 StatusCode::UNAUTHORIZED if attempt == 0 => self.refresh(s).await?,
                 StatusCode::UNAUTHORIZED => return Err(Error::SessionEnded),
@@ -275,7 +320,25 @@ fn map_transport(e: &reqwest::Error) -> Error {
     Error::Offline
 }
 
-fn server_message(body: &Value) -> Option<String> {
+/// The refusals this app has its own words for. The server's text is compared here and goes no
+/// further: it is not ours, so it is neither shown nor logged.
+fn known_error(status: StatusCode, body: &Value) -> Option<Error> {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Some(Error::TooManyRequests);
+    }
+    let text = server_text(body)?.to_lowercase();
+    [
+        ("password is incorrect", Error::WrongPassword),
+        ("has been disabled", Error::AccountDisabled),
+        ("verify your email", Error::EmailNotVerified),
+        ("sso sign-in is required", Error::SsoRequired),
+        ("copy of this cipher is out of date", Error::Conflict),
+    ]
+    .into_iter()
+    .find_map(|(part, e)| text.contains(part).then_some(e))
+}
+
+fn server_text(body: &Value) -> Option<&str> {
     [
         "/errorModel/message",
         "/ErrorModel/Message",
@@ -285,16 +348,14 @@ fn server_message(body: &Value) -> Option<String> {
     .iter()
     .find_map(|p| body.pointer(p).and_then(Value::as_str))
     .filter(|m| !m.is_empty())
-    .map(|m| m.chars().take(300).collect())
-}
-
-fn is_credentials_error(body: &Value) -> bool {
-    server_message(body).is_some_and(|m| m.to_lowercase().contains("password is incorrect"))
 }
 
 fn plain_error(status: StatusCode, body: &Value) -> Error {
-    match server_message(body) {
-        Some(m) => Error::Server(m),
+    if let Some(e) = known_error(status, body) {
+        return e;
+    }
+    match server_text(body) {
+        Some(_) => Error::Server(status.as_u16()),
         None if status.is_server_error() => Error::Offline,
         None => Error::NotAVault,
     }
