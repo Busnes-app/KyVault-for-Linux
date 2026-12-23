@@ -162,7 +162,7 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
         if (r.message == QLatin1String("no_master_password"))
             return i18n("This account has no master password, so it cannot be opened here.");
     }
-    if (phase() == QLatin1String("locked") && r.error == QLatin1String("wrong_password"))
+    if (phase() == QLatin1String("locked") && !ended() && r.error == QLatin1String("wrong_password"))
         return i18n("That master password is not right.");
     const auto it = texts.constFind(r.error);
     return it != texts.constEnd() ? it->toString() : i18n("Something went wrong. Try again.");
@@ -193,10 +193,10 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
     if (method == QLatin1String("sign_in") || method == QLatin1String("send_email_code"))
         p.insert(QStringLiteral("deviceId"), m_deviceId);
     const bool signIn = method == QLatin1String("sign_in");
-    if (signIn)
-        m_notice.clear();
     m_core.call(method.toLatin1(), p, [this, callback, signIn, p, visit = m_visit](const CoreClient::Reply& r) {
         if (signIn && r.ok()) {
+            if (ended())
+                ++m_account; // the one before never signed out
             m_settings->setValue(kServerKey, p.value(QLatin1String("server")).toString());
             m_settings->setValue(kEmailKey, p.value(QLatin1String("email")).toString().trimmed());
             m_offline = false;
@@ -205,7 +205,6 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
         const QVariantMap map = toMap(r);
         storeSession();
         refresh();
-        noteEndedSession(r);
         // A reply from before a lock or sign-out belongs to a page that is gone.
         if (visit == m_visit)
             reply(callback, map);
@@ -218,14 +217,6 @@ void VaultController::reply(const QJSValue& callback, const QVariantMap& map)
         return;
     QJSEngine* engine = qjsEngine(this);
     callback.call({engine ? engine->toScriptValue(map) : QJSValue()});
-}
-
-void VaultController::noteEndedSession(const CoreClient::Reply& r)
-{
-    if (r.error != QLatin1String("session_ended") || phase() != QLatin1String("signed_out"))
-        return;
-    m_notice = errorText(r);
-    Q_EMIT statusChanged();
 }
 
 // Done before this returns, so no request still running can keep the account on screen.
@@ -266,8 +257,11 @@ void VaultController::storeSession()
         if (account != m_account)
             return; // about an account that has left since
         m_memoryOnly = result != SecretStore::Result::Ok;
-        // The cache on disk exists only while its key is safely in the keyring.
-        m_core.call("persist", {{QStringLiteral("on"), !m_memoryOnly}}, [this](const CoreClient::Reply&) {
+        if (m_memoryOnly) {
+            refresh(); // no first copy without its key in the keyring; one from before stays
+            return;
+        }
+        m_core.call("persist", {{QStringLiteral("on"), true}}, [this](const CoreClient::Reply&) {
             storeSession(); // the first copy has a version now, and the keyring has to know it
             refresh();
         });
@@ -277,9 +271,10 @@ void VaultController::storeSession()
 void VaultController::refresh()
 {
     const QString before = phase();
+    const bool wasEnded = ended();
     m_status = m_core.callSync("status").value.toObject();
     const QString now = phase();
-    const bool left = before != now && (before == QLatin1String("unlocked") || now == QLatin1String("signed_out"));
+    const bool left = (before != now && (before == QLatin1String("unlocked") || now == QLatin1String("signed_out"))) || (ended() && !wasEnded);
     if (left)
         forget(now == QLatin1String("signed_out"));
     const CoreClient::Reply sections = m_core.callSync("sections");
@@ -327,7 +322,6 @@ void VaultController::sync(bool force)
         }
         storeSession();
         refresh();
-        noteEndedSession(r);
         if (force && visit == m_visit)
             Q_EMIT toast(r.ok() ? i18n("Vault is up to date") : errorText(r));
     });
