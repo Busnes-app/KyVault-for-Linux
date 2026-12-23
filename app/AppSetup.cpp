@@ -23,6 +23,10 @@ void loadFonts()
 
 void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& theme)
 {
+    // Qt keeps compiled screens in the user's cache and tells old ones by the program's date. In a
+    // Flatpak every file has the same date, so an update would go on showing the screens from before.
+    if (!qEnvironmentVariableIsSet("QML_DISK_CACHE"))
+        qputenv("QML_DISK_CACHE", "aot");
     KLocalization::setupLocalizedContext(&engine);
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     QQmlEngine::setObjectOwnership(vault.items(), QQmlEngine::CppOwnership);
