@@ -10,7 +10,7 @@ function(kv_add name target)
   add_test(NAME ${name} COMMAND ${target} ${ARGN})
   # Own D-Bus and data folders: no test may reach the desktop's keyring, clipboard or settings.
   set_tests_properties(${name} PROPERTIES TIMEOUT 120 ENVIRONMENT
-    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;LC_ALL=C.UTF-8;DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-home;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/test-home")
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;LC_ALL=C.UTF-8;DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-home;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/test-home;XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-home/${name}")
 endfunction()
 kv_test(ThemeTest)
 kv_test(GuardTest)
@@ -18,6 +18,7 @@ kv_test(ControllerTest)
 kv_test(UiTest editingWorks focusedFieldStaysVisible lockWipesTheScreen themesFollowTheBuild krotriAddressLocksTheForm
   nothingOfAnAccountSurvives typedPasswordGoesWithALock anEditMeetsANewerVersion aDeleteQuestionDoesNotOutliveAChange
   aProtectedItemShowsNothingUntilThePasswordAndCanThenBeEdited)
+kv_add(UiTest-cache UiTest noScreenIsKeptForTheNextVersion)
 # One ctest entry per window size, so they run side by side.
 foreach(row 1280x800-light 1280x800-dark 360x720-light 360x720-dark 720x360-light 800x1280-dark)
   kv_add(UiTest-${row} UiTest everyScreen:${row})

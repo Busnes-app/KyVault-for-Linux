@@ -4,6 +4,7 @@
 
 #include <QClipboard>
 #include <QDir>
+#include <QStandardPaths>
 
 class UiTest : public QObject
 {
@@ -45,6 +46,17 @@ private Q_SLOTS:
     {
         const QStringList w = std::exchange(uiWarnings, {});
         QVERIFY2(w.isEmpty(), qPrintable(w.join(u'\n')));
+    }
+    // First: the engine decides once per process.
+    void noScreenIsKeptForTheNextVersion()
+    {
+        QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + u"/qmlcache"_s);
+        cache.removeRecursively();
+        UiRig r;
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        QTest::qWait(500);
+        QCOMPARE(QDir(cache.path()).entryList(QDir::Files), QStringList());
     }
     void everyScreen_data()
     {
