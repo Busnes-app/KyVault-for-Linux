@@ -177,6 +177,7 @@ private Q_SLOTS:
         r.vault.start();
         QCOMPARE(r.vault.phase(), u"starting"_s);
         r.vault.continueWithoutKeyring();
+        QCOMPARE(r.store.givenUp, 1); // the next request does not wait behind this one
         QCOMPARE(r.vault.phase(), u"signed_out"_s);
     }
     void brokenStoredSessionIsDropped()
@@ -231,6 +232,7 @@ private Q_SLOTS:
         QVERIFY(r.vault.keyringRemains());
 
         r.store.available = true;
+        r.vault.giveUp();
         VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
         again.start();
         QTRY_COMPARE(again.phase(), u"signed_out"_s);
@@ -244,30 +246,142 @@ private Q_SLOTS:
         QCOMPARE(none.vault.phase(), u"signed_out"_s);
         QVERIFY(!none.vault.keyringRemains());
     }
+    // Two of these are about a change that was made in part, or perhaps. None may say that nothing was done.
+    void whatHappenedIsSaidExactly()
+    {
+        Rig r;
+        const auto text = [&](const QString& code) {
+            CoreClient::Reply reply;
+            reply.error = code;
+            return r.vault.errorText(reply);
+        };
+        QCOMPARE(text(u"collections_not_changed"_s), u"The item was saved. Its collections were not changed."_s);
+        QVERIFY(text(u"collections_unsure"_s).startsWith(u"The item was saved, but perhaps"_s));
+        QVERIFY(text(u"unsure"_s).contains(u"may have been made or not"_s));
+        QCOMPARE(text(u"app_too_old"_s), u"This version of the app is too old for your account. Update it."_s);
+        QVERIFY(text(u"kdf_too_low"_s).contains(u"web vault"_s));
+    }
+    void aKeyringThatNeverAnswersHoldsNothingUp()
+    {
+        FakeStore store;
+        KeyringQueue queue(&store);
+        queue.setDeadline(std::chrono::milliseconds(50));
+        QStringList told;
+        const auto tell = [&](const QString& name) {
+            return [&told, name](SecretStore::Result r) { told << name + (r == SecretStore::Result::Ok ? u" done"_s : u" failed"_s); };
+        };
+        store.hold = true;
+        queue.write("session", tell(u"write"_s));
+        QTRY_COMPARE(told, QStringList{u"write failed"_s});
+        QCOMPARE(store.givenUp, 1);
+        QVERIFY(!queue.busy());
+        QVERIFY(queue.stored()); // it may be there now, or soon
+        // Signing out does not wait behind it.
+        queue.remove(tell(u"remove"_s));
+        QCOMPARE(store.held.size(), 2u);
+        QTRY_COMPARE(told.size(), 2);
+        QCOMPARE(told.last(), u"remove failed"_s);
+        QVERIFY(queue.stored());
+
+        // The removal is made after all: told again, and nothing is left.
+        const auto write = store.held.front(), remove = store.held.back();
+        store.held.clear();
+        remove();
+        QCOMPARE(told.last(), u"remove done"_s);
+        QVERIFY(!queue.stored());
+        // Only now comes the older write. It is undone.
+        store.hold = false;
+        write();
+        QCOMPARE(told.size(), 4);
+        QCOMPARE(store.value, QByteArray());
+        QVERIFY(!queue.stored());
+        QVERIFY(!queue.busy());
+    }
+    void anOldChangeMadeLateDoesNotStayOnTop()
+    {
+        FakeStore store;
+        KeyringQueue queue(&store);
+        queue.setDeadline(std::chrono::milliseconds(50));
+        int told = 0;
+        store.hold = true;
+        queue.write("old", [](SecretStore::Result) {});
+        QTRY_VERIFY(!queue.busy());
+        queue.write("new", [&](SecretStore::Result r) { told += r == SecretStore::Result::Ok; });
+        const auto late = store.held.front(), now = store.held.back();
+        store.held.clear();
+        late(); // while the new one is being made
+        QCOMPARE(store.value, QByteArray("old"));
+        now();
+        QCOMPARE(store.held.size(), 1u); // which made first is the keyring's secret, so once more
+        store.finishNewestFirst();
+        QCOMPARE(store.value, QByteArray("new"));
+        QCOMPARE(told, 1);
+        QTest::qWait(120); // no deadline is left running
+        QVERIFY(queue.stored() && !queue.busy());
+        QCOMPARE(told, 1);
+    }
+    void whatIsNotSafeIsNotOpened()
+    {
+        const QByteArray entry = R"({"server":"https://vault.example.org/"})";
+        Rig r;
+        r.store.value = entry;
+        // The same folder a second time, also for a second program.
+        VaultController second(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        QCOMPARE(second.phase(), u"blocked"_s);
+        QVERIFY(second.blocked().contains(QStringLiteral(KY_BRAND_NAME)));
+        r.store.silent = true;
+        second.start();
+        QCOMPARE(r.store.reads, 0);
+        second.lock();
+        second.sync(true);
+        second.run(u"sign_out"_s, {});
+        QCOMPARE(second.phase(), u"blocked"_s);
+        QCOMPARE(second.get(u"status"_s).value(u"code"_s), u"in_use"_s);
+        QCOMPARE(r.store.value, entry);
+        QCOMPARE(r.vault.blocked(), QString());
+        r.vault.giveUp();
+        QCOMPARE(r.vault.phase(), u"blocked"_s);
+        VaultController third(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        QCOMPARE(third.phase(), u"starting"_s); // and the folder is free
+
+        const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        Rig open;
+        const QString odd = open.dir.filePath(u"it's open"_s);
+        QVERIFY(QDir().mkpath(odd) && QFile::setPermissions(odd, all | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther));
+        VaultController no(odd + u"/data"_s, &open.store, &open.settings);
+        QCOMPARE(no.phase(), u"blocked"_s);
+        QVERIFY2(no.blocked().contains(odd) && no.blocked().contains(u"chmod o-w '"_s + open.dir.filePath(u"it'\\''s open'"_s)), qPrintable(no.blocked()));
+    }
     // A folder that cannot be trusted just now says nothing about the copy in it.
     void aCopyOutOfReachIsKept()
     {
-        Rig r;
-        const QString data = r.dir.filePath(u"data"_s), file = data + u"/vault.cache"_s;
+        QTemporaryDir dir;
+        FakeStore store;
+        QSettings settings{dir.filePath(u"settings.ini"_s), QSettings::IniFormat};
+        const QString data = dir.filePath(u"data"_s), file = data + u"/vault.cache"_s;
         QVERIFY(QDir().mkpath(data));
         QFile f(file);
-        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("sealed") > 0);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("one\nsealed") > 0);
         f.close();
         QVERIFY(QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner));
-        const QByteArray entry = R"({"server":"https://vault.example.org/","email":"a@example.org","device_id":"d","refresh_token":"r","cache_key":"k","user_id":"u","cache_version":1})";
-        r.store.value = entry;
+        const QByteArray entry = R"({"server":"https://vault.example.org/","email":"a@example.org","device_id":"d","refresh_token":"r","cache_key":"k","key_id":"one","user_id":"u","cache_version":1})";
+        store.value = entry;
         const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-        QVERIFY(QFile::setPermissions(r.dir.path(), all | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther));
-        r.vault.start();
-        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
-        QCOMPARE(r.store.value, entry);
-        QVERIFY(QFile::exists(file));
-        // In reach again, this one does not open with its key: of no use, and deleted.
-        QVERIFY(QFile::setPermissions(r.dir.path(), all));
-        VaultController again(data, &r.store, &r.settings);
+        QVERIFY(QFile::setPermissions(dir.path(), all | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther));
+        {
+            VaultController vault(data, &store, &settings);
+            vault.start();
+            QCOMPARE(vault.phase(), u"blocked"_s);
+            QCOMPARE(store.value, entry);
+            QVERIFY(QFile::exists(file));
+        }
+        // In reach again, this one does not open with its key: of no use, deleted, and the person hears of it.
+        QVERIFY(QFile::setPermissions(dir.path(), all));
+        VaultController again(data, &store, &settings);
         again.start();
         QTRY_VERIFY(!QFile::exists(file));
-        QVERIFY(r.store.value.isEmpty());
+        QTRY_VERIFY(again.dropped());
+        QVERIFY(store.value.isEmpty());
     }
     // A copy whose key is gone is of no use. One whose keyring only does not answer is still wanted.
     void anUnreadableCopyIsDeletedOrReported()
@@ -282,6 +396,7 @@ private Q_SLOTS:
         QVERIFY(leftover(gone));
         gone.vault.start();
         QVERIFY(!left(gone));
+        QVERIFY(gone.vault.dropped());
         QCOMPARE(gone.vault.remains(), QString());
 
         Rig broken;
@@ -301,6 +416,7 @@ private Q_SLOTS:
         const QString data = stuck.dir.filePath(u"data"_s);
         QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::ExeOwner));
         stuck.vault.start();
+        QVERIFY(!stuck.vault.dropped()); // it is still there
         QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QVERIFY(left(stuck));
         QCOMPARE(stuck.vault.remains(), data);

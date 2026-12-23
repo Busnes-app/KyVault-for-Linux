@@ -18,6 +18,7 @@ pub mod demo;
 pub mod engine;
 pub mod error;
 pub mod ffi;
+pub mod folder;
 pub mod item;
 pub mod keys;
 pub mod net;

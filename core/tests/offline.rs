@@ -15,7 +15,7 @@ fn dir(name: &str) -> PathBuf {
 }
 
 async fn demo_engine(name: &str) -> Engine {
-    let e = Engine::new(dir(name));
+    let e = Engine::open(&dir(name)).expect("opens");
     e.go("start_demo", Value::Null).await.expect("demo starts");
     e
 }
@@ -392,7 +392,7 @@ async fn totp_and_generator() {
 #[cfg(feature = "krotri")]
 #[tokio::test]
 async fn no_command_reaches_a_krotri_address() {
-    let e = Engine::new(dir("krotri"));
+    let e = Engine::open(&dir("krotri")).expect("opens");
     let p = json!({ "server": "Vault.Krotri.app.", "email": "a@example.org", "password": "x" });
     for method in ["check_server", "sign_in", "send_email_code"] {
         assert_eq!(

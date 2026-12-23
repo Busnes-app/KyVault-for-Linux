@@ -27,6 +27,12 @@ public:
     explicit CoreClient(const QString& dataDir, QObject* parent = nullptr);
     ~CoreClient() override;
 
+    // Why there is no core: another process has the data folder, or it cannot be used safely. Every command
+    // then answers with this.
+    const std::optional<Reply>& refusal() const { return m_refusal; }
+    // Gives the folder back, because the app is open elsewhere.
+    void giveUp();
+
     // Both say which state of the vault the caller has seen. After a lock or sign-out the core refuses
     // what was given before it.
     Reply callSync(const char* method, QJsonObject params = {});
@@ -41,8 +47,10 @@ public:
 
 private:
     QByteArray input(QJsonObject params) const;
-    static Reply exec(const KvCore* core, const char* method, QByteArray& params);
-    KvCore* m_core;
+    Reply exec(const char* method, QByteArray& params) const;
+    void close();
+    KvCore* m_core = nullptr;
+    std::optional<Reply> m_refusal;
     QJsonValue m_epoch; // of the last status read
     QThreadPool m_pool;
 };

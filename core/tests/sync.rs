@@ -3,6 +3,8 @@
 #![cfg(feature = "loopback-test")]
 
 mod common;
+#[path = "common/seccomp.rs"]
+mod seccomp;
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -20,7 +22,7 @@ use bitwarden_crypto::{
     SymmetricKeyAlgorithm, UnsignedSharedKey,
 };
 use bitwarden_vault::VaultClientExt;
-use common::{Go, answers};
+use common::{Go, again, answers, copied};
 use kyvault_core::{
     cache,
     data::{self, VaultData},
@@ -62,6 +64,10 @@ struct World {
     providers: Vec<i64>,
     /// A path beginning, and what to answer there instead.
     instead: Vec<(&'static str, u16, Value)>,
+    /// Requests whose path contains this are carried out, and the answer gets lost on the way.
+    lost: Option<&'static str>,
+    /// From the first such request on, every answer is.
+    lost_from: Option<&'static str>,
     /// Requests whose path contains this wait until it is cleared.
     held: Option<&'static str>,
     log: Vec<(String, String)>,
@@ -87,6 +93,17 @@ impl World {
     }
 
     fn answer(&mut self, call: &str, body: &str) -> (u16, Value) {
+        let answer = self.decide(call, body);
+        if self.lost_from.is_some_and(|l| call.contains(l)) {
+            self.lost = Some(" /api/");
+        }
+        if self.lost.is_some_and(|l| call.contains(l)) {
+            return (502, Value::Null);
+        }
+        answer
+    }
+
+    fn decide(&mut self, call: &str, body: &str) -> (u16, Value) {
         if let Some((_, status, v)) = self.instead.iter().find(|i| call.contains(i.0)) {
             return (*status, v.clone());
         }
@@ -133,22 +150,67 @@ impl World {
             return (200, self.revision.clone());
         }
         if call.contains("/api/sync") {
-            return (200, self.sync.clone());
+            let mut sync = self.sync.clone();
+            let all = sync["ciphers"].as_array_mut();
+            all.into_iter()
+                .for_each(|a| a.retain(|c| c["hidden"] != true));
+            return (200, sync);
         }
+        let sent: Value = serde_json::from_str(body).unwrap_or(json!({}));
+        let gone = |all: &mut Value| {
+            let id = call.rsplit('/').next().unwrap_or_default();
+            all.as_array_mut().expect("list").retain(|c| c["id"] != id);
+            (200, Value::Null)
+        };
         if call.contains("/folders") {
+            if call.starts_with("DELETE") {
+                return gone(&mut self.sync["folders"]);
+            }
+            let id = call.rsplit('/').next().unwrap_or_default();
+            let all = self.sync["folders"].as_array_mut().expect("folders");
+            if let Some(f) = all.iter_mut().find(|f| f["id"] == id) {
+                f["name"] = sent["name"].clone();
+                return (200, f.clone());
+            }
             let mut new = self.sync["folders"][0].clone();
-            new["id"] = json!("0b9b2ba0-7a0f-4b0f-9a55-000000000003");
+            new["id"] = json!(uuid::Uuid::new_v4());
+            new["name"] = sent["name"].clone();
+            let all = self.sync["folders"].as_array_mut().expect("folders");
+            all.push(new.clone());
             return (200, new);
         }
         if call.contains("/two-factor/send-email-login") {
             return (200, Value::Null);
         }
+        if call.starts_with("DELETE") {
+            return gone(&mut self.sync["ciphers"]);
+        }
+        if call.starts_with("POST") {
+            let mut new = self.sync["ciphers"][0].clone();
+            for (k, v) in sent
+                .get("cipher")
+                .unwrap_or(&sent)
+                .as_object()
+                .expect("item")
+            {
+                new[k] = v.clone();
+            }
+            new["id"] = json!(uuid::Uuid::new_v4());
+            new["collectionIds"] = sent.get("collectionIds").cloned().unwrap_or(json!([]));
+            new["revisionDate"] = json!(ago(0));
+            let all = self.sync["ciphers"].as_array_mut().expect("items");
+            all.push(new.clone());
+            return (200, new);
+        }
         let id = call.split("/ciphers/").nth(1).unwrap_or_default();
         let id = id.split('/').next().unwrap_or_default().to_owned();
-        if call.starts_with("DELETE") || call.ends_with("/delete") {
+        if call.ends_with("/delete") {
+            self.item(&id)["deletedDate"] = json!(ago(0));
             return (200, Value::Null);
         }
-        let sent: Value = serde_json::from_str(body).unwrap_or(json!({}));
+        if call.ends_with("/restore") {
+            self.item(&id)["deletedDate"] = Value::Null;
+        }
         let kept = self.item(&id).clone();
         let when = |v: &Value| {
             v.as_str()
@@ -169,6 +231,9 @@ impl World {
             new["revisionDate"] = json!(ago(0));
         }
         *self.item(&id) = new.clone();
+        if call.ends_with("/collections_v2") {
+            return (200, json!({ "unavailable": false, "cipher": new }));
+        }
         (200, new)
     }
 }
@@ -193,6 +258,8 @@ fn server(data: &VaultData) -> Server {
         kdf,
         providers: vec![],
         instead: vec![],
+        lost: None,
+        lost_from: None,
         held: None,
         log: vec![],
     }));
@@ -307,7 +374,7 @@ async fn signed_in(name: &str) -> (Server, Arc<Engine>, PathBuf) {
 async fn signed_in_with(name: &str, data: &VaultData) -> (Server, Arc<Engine>, PathBuf) {
     let s = server(data);
     let d = dir(name);
-    let e = Arc::new(Engine::new(d.clone()));
+    let e = Arc::new(Engine::open(&d).expect("opens"));
     let st = e.go("sign_in", s.login()).await.expect("signs in");
     assert_eq!(
         (&st["unreadable"], &st["unreadablePlaces"]),
@@ -348,9 +415,32 @@ fn outage() -> Vec<(&'static str, u16, Value)> {
     vec![("", 503, Value::Null)]
 }
 
-/// The app started again, with this entry in the keyring.
-async fn restarted(d: &Path, session: &Value) -> Engine {
-    let e = Engine::new(d.to_owned());
+fn permitted(d: &Path) -> bool {
+    std::fs::read(d.join("vault.offline")).is_ok_and(|text| text == b"allowed\n")
+}
+
+/// What is in the folder, apart from the lock.
+fn content(d: &Path) -> Vec<(String, Vec<u8>)> {
+    let entries = std::fs::read_dir(d).expect("lists").flatten();
+    let read = |p: PathBuf| std::fs::read(p).expect("reads");
+    let mut all: Vec<_> = entries
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), read(e.path())))
+        .filter(|(n, _)| n != "vault.lock")
+        .collect();
+    all.sort();
+    all
+}
+
+/// The app started again with what is in the folder now and this entry in the keyring. It gets a folder
+/// of its own.
+async fn restarted(d: &Path, session: &Value) -> (Engine, PathBuf) {
+    let d = copied(d);
+    (reopened(&d, session).await, d)
+}
+
+/// The same in the folder itself.
+async fn reopened(d: &Path, session: &Value) -> Engine {
+    let e = again(d);
     let st = e.go("restore", session.clone()).await.expect("restores");
     assert_eq!(st["phase"], "locked");
     e
@@ -377,7 +467,7 @@ fn spawn(
 async fn a_form_held_across_a_sync_does_not_undo_a_newer_password() {
     let (s, e, _) = signed_in("held").await;
     // The other device has the same keys.
-    let other = Engine::new(dir("held-other"));
+    let other = Engine::open(&dir("held-other")).expect("opens");
     other.go("sign_in", s.login()).await.expect("signs in");
     let id = id_of(&e, "Example Shop").await;
     let mut mine = form_of(&e, &id).await;
@@ -544,7 +634,7 @@ async fn assert_ended(s: &Server, e: &Engine, d: &Path, copy: &[u8], old: &Value
         (&stored["ended"], &stored["refresh_token"]),
         (&json!(true), &json!(""))
     );
-    let again = restarted(d, &stored).await;
+    let (again, there) = restarted(d, &stored).await;
     let st = again.status();
     assert_eq!(
         (&st["ended"], &st["email"]),
@@ -555,7 +645,7 @@ async fn assert_ended(s: &Server, e: &Engine, d: &Path, copy: &[u8], old: &Value
         Err(Error::SessionEnded),
         "after a restart"
     );
-    assert_locked(&again, d, copy);
+    assert_locked(&again, &there, copy);
     assert_asks_first(s, d, copy, old, Error::SessionEnded).await;
 }
 
@@ -566,7 +656,7 @@ async fn assert_asks_first(s: &Server, d: &Path, copy: &[u8], old: &Value, no: E
         (&old["ended"], &old["refused"]),
         (&json!(false), &Value::Null)
     );
-    let again = restarted(d, old).await;
+    let (again, there) = restarted(d, old).await;
     let st = again.status();
     assert_eq!(
         (&st["unconfirmed"], &st["ended"]),
@@ -574,10 +664,10 @@ async fn assert_asks_first(s: &Server, d: &Path, copy: &[u8], old: &Value, no: E
     );
     let before = std::mem::replace(&mut s.world.lock().expect("world").instead, outage());
     assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
-    assert_locked(&again, d, copy);
+    assert_locked(&again, &there, copy);
     s.set(|w| w.instead = before);
     assert_eq!(again.go("unlock", password()).await, Err(no));
-    assert_locked(&again, d, copy);
+    assert_locked(&again, &there, copy);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -629,22 +719,29 @@ async fn an_ended_session_locks_and_keeps_the_copy() {
         );
         let stored = e.take_session().expect("changed").expect("session");
         assert_eq!(stored["ended"], false);
-        assert!(
-            !cache::offline_allowed(&d),
-            "before the keyring has the key"
-        );
+        assert!(!permitted(&d), "before the keyring has the key");
+        assert_eq!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+        // Both keys, until the new copy is there.
+        assert_eq!(stored["old"]["cache_key"], old["cache_key"]);
+        assert_eq!(stored["old"]["ended"], true);
         e.go("persist", json!({ "on": true })).await.expect("keeps");
         assert_ne!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+        let stored = e.take_session().expect("changed").expect("session");
+        assert_eq!(
+            (&stored["old"], &stored["cache_version"]),
+            (&Value::Null, &json!(1))
+        );
         s.set(|w| w.instead = outage());
         restarted(&d, &stored)
             .await
+            .0
             .go("unlock", password())
             .await
             .expect("opens offline again");
 
         // Leaving is what deletes it.
         e.go("sign_out", Value::Null).await.expect("signs out");
-        assert_eq!(std::fs::read_dir(&d).expect("lists").count(), 0);
+        assert_eq!(content(&d), []);
     }
 }
 
@@ -669,9 +766,9 @@ async fn a_suspended_organisation_is_not_an_ended_session() {
     e.go("unlock", password()).await.expect("opens offline");
     // Once the access token is used up, the answer is that of a session that is over.
     let copy = std::fs::read(cache::path(&d)).expect("reads");
-    let later = restarted(&d, &old).await;
+    let (later, there) = restarted(&d, &old).await;
     assert_eq!(sync(&later).await, Err(Error::SessionEnded));
-    assert_ended(&s, &later, &d, &copy, &old).await;
+    assert_ended(&s, &later, &there, &copy, &old).await;
 }
 
 /// Not a test of its own: the app that `a_refusal_outlives_a_killed_app` kills.
@@ -683,7 +780,7 @@ async fn an_app_to_be_killed() {
     };
     let given: Value = serde_json::from_str(&given).expect("json");
     let d = PathBuf::from(given["dir"].as_str().expect("folder"));
-    let e = restarted(&d, &given["session"]).await;
+    let e = reopened(&d, &given["session"]).await;
     e.go("unlock", password()).await.expect("opens offline");
     assert_eq!(sync(&e).await, Err(Error::SessionEnded));
     std::thread::sleep(Duration::from_secs(60));
@@ -692,30 +789,28 @@ async fn an_app_to_be_killed() {
 /// The app is stopped as soon as the refusal is on the disk, so the keyring never hears of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_outlives_a_killed_app() {
-    use std::process::{Command, Stdio};
     let (s, e, d) = signed_in("killed").await;
     let old = e.take_session().expect("changed").expect("session");
     drop(e);
     let copy = std::fs::read(cache::path(&d)).expect("reads");
     s.set(|w| w.standing = Standing::Disabled);
-    assert!(cache::offline_allowed(&d));
-    let mut app = Command::new(std::env::current_exe().expect("this test"))
-        .args(["an_app_to_be_killed", "--exact", "--ignored"])
-        .env(
-            "KYVAULT_TEST_APP",
-            json!({ "dir": d, "session": old }).to_string(),
-        )
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("starts");
+    assert!(permitted(&d));
+    let mut app = start_app("an_app_to_be_killed", &json!({ "dir": d, "session": old }));
     let start = Instant::now();
-    while cache::offline_allowed(&d) && start.elapsed() < Duration::from_secs(60) {
+    while permitted(&d) && start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_micros(200));
     }
     app.kill().expect("kills");
     app.wait().expect("ends");
-    assert!(!cache::offline_allowed(&d), "it never said no");
+    assert!(!permitted(&d), "it never said no");
     assert_asks_first(&s, &d, &copy, &old, Error::SessionEnded).await;
+}
+
+fn permit(d: &Path, text: &str) {
+    let file = d.join("vault.offline");
+    std::fs::write(&file, text).expect("writes");
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&file, private).expect("mode");
 }
 
 /// Every state a stop between two steps can leave behind, with the entry from before the refusal.
@@ -730,16 +825,14 @@ async fn a_half_written_refusal_or_permission_asks_the_server() {
         // The refusal from the round before has removed it already.
         let _ = std::fs::remove_file(&file);
         if let Some(text) = left {
-            std::fs::write(&file, text).expect("writes");
-            let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-            std::fs::set_permissions(&file, private).expect("mode");
+            permit(&d, text);
         }
         s.set(|w| w.standing = Standing::Expired);
         assert_asks_first(&s, &d, &copy, &old, Error::SessionEnded).await;
     }
     // The server confirms the account: open, and offline from the next start on.
     s.set(|w| w.standing = Standing::Good);
-    let e = restarted(&d, &old).await;
+    let e = reopened(&d, &old).await;
     let asked = s.count("/api/sync");
     let st = e.go("unlock", password()).await.expect("opens");
     assert_eq!(
@@ -748,7 +841,8 @@ async fn a_half_written_refusal_or_permission_asks_the_server() {
     );
     assert_eq!(s.count("/api/sync"), asked + 1, "a whole sync");
     s.set(|w| w.instead = outage());
-    let e = restarted(&d, &old).await;
+    drop(e);
+    let e = reopened(&d, &old).await;
     e.go("unlock", password()).await.expect("opens offline");
 }
 
@@ -767,9 +861,9 @@ async fn a_disk_that_cannot_be_written_leaves_it_to_the_keyring() {
     assert_eq!(sync(&e).await, Err(Error::SessionEnded));
     mode(&d, 0o700);
     mode(&file, 0o600);
-    assert!(cache::offline_allowed(&d), "it could be written after all");
+    assert!(permitted(&d), "it could be written after all");
     let stored = e.take_session().expect("changed").expect("kept");
-    let again = restarted(&d, &stored).await;
+    let (again, _) = restarted(&d, &stored).await;
     assert_eq!(
         again.go("unlock", password()).await,
         Err(Error::SessionEnded)
@@ -781,7 +875,7 @@ async fn only_the_account_the_keyring_took_is_kept() {
     let (data, _) = demo::create().await.expect("sample data");
     let s = server(&data);
     let d = dir("late-keyring");
-    let e = Engine::new(d.clone());
+    let e = Engine::open(&d).expect("opens");
     e.go("sign_in", s.login()).await.expect("signs in");
     let (first, _) = e.take_session_of().expect("changed");
     e.go("sign_out", Value::Null).await.expect("signs out");
@@ -812,11 +906,23 @@ async fn after_an_ended_session_another_account_gets_nothing_of_the_old_copy() {
     });
     e.go("sign_in", s.login()).await.expect("signs in");
     assert_eq!(e.go("list", json!({})).await, Ok(json!([])));
-    assert!(!cache::path(&d).exists(), "the old copy is still there");
+    // It goes when the new one takes its place, and opens for nobody until then.
+    assert_eq!(std::fs::read(cache::path(&d)).expect("reads"), copy);
     let new = e.take_session().expect("changed").expect("session");
     assert_ne!(new["cache_key"], old["cache_key"]);
+    let both = restarted(&d, &new).await.0;
+    assert_eq!(
+        both.go("unlock", password()).await,
+        Err(Error::SessionEnded)
+    );
     e.go("persist", json!({ "on": true })).await.expect("keeps");
-    let open = async |session: &Value| Engine::new(d.clone()).go("restore", session.clone()).await;
+    assert_ne!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+    let new = e.take_session().expect("changed").expect("session");
+    assert_eq!(new["old"], Value::Null);
+    let open = async |session: &Value| {
+        let e = Engine::open(&copied(&d)).expect("opens");
+        e.go("restore", session.clone()).await
+    };
     assert!(open(&new).await.is_ok());
     assert!(open(&old).await.is_err());
     std::fs::write(cache::path(&d), copy).expect("puts the old one back");
@@ -887,17 +993,18 @@ async fn an_account_refused_in_words_stays_locked_until_it_is_served() {
         assert_locked(&e, &d, &copy);
 
         // After a restart it is still said, and an outage opens nothing.
-        let again = restarted(&d, &new).await;
+        let (again, there) = restarted(&d, &new).await;
         assert_eq!(says(&again.status()), (true, false, false));
         assert_eq!(again.go("unlock", password()).await, Err(words.error()));
         s.set(|w| w.instead = outage());
         assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
-        assert_locked(&again, &d, &copy);
+        assert_locked(&again, &there, &copy);
         // The entry alone is enough, should the permission have stayed.
-        cache::allow_offline(&d).expect("allows");
-        let again = restarted(&d, &new).await;
+        permit(&d, "allowed\n");
+        let (again, there) = restarted(&d, &new).await;
+        assert!(permitted(&there));
         assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
-        cache::forbid_offline(&d).expect("forbids");
+        std::fs::remove_file(d.join("vault.offline")).expect("removes");
         // And without the keyring the missing permission is.
         s.set(|w| {
             serve(w);
@@ -911,17 +1018,17 @@ async fn an_account_refused_in_words_stays_locked_until_it_is_served() {
             w.instead = vec![("/api/sync", 503, Value::Null)];
         });
         assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
-        assert_locked(&again, &d, &copy);
+        assert_locked(&again, &there, &copy);
         s.set(serve);
         let st = again.go("unlock", password()).await.expect("opens");
         assert_eq!(says(&st), (false, false, false));
         let stored = again.take_session().expect("changed").expect("session");
         assert_eq!(stored["refused"], Value::Null);
         s.set(|w| w.instead = outage());
-        let last = restarted(&d, &stored).await;
+        let (last, there) = restarted(&there, &stored).await;
         last.go("unlock", password()).await.expect("offline again");
         last.go("sign_out", Value::Null).await.expect("signs out");
-        assert!(!cache::path(&d).exists());
+        assert_eq!(content(&there), []);
     }
 }
 
@@ -932,10 +1039,11 @@ async fn an_account_that_is_back_is_compared_before_it_opens() {
     for words in [Words::Removed, Words::Disabled] {
         for restart in [false, true] {
             let name = format!("back-{restart}");
-            let (s, mut e, d, [_, new]) = refused(&name, words, &data).await;
+            let (s, mut e, mut d, [_, new]) = refused(&name, words, &data).await;
             let copy = std::fs::read(cache::path(&d)).expect("stays");
             if restart {
-                e = Arc::new(restarted(&d, &new).await);
+                let (again, there) = restarted(&d, &new).await;
+                (e, d) = (Arc::new(again), there);
             }
             s.set(|w| {
                 serve(w);
@@ -947,7 +1055,7 @@ async fn an_account_that_is_back_is_compared_before_it_opens() {
 
             let (s, mut e, d, [_, new]) = refused(&format!("{name}-keys"), words, &data).await;
             if restart {
-                e = Arc::new(restarted(&d, &new).await);
+                e = Arc::new(restarted(&d, &new).await.0);
             }
             let rotated = rotate_organisation(&data, &client).await;
             s.set(|w| {
@@ -1232,7 +1340,7 @@ async fn a_lock_does_not_wait_for_the_network_and_leaves_no_keys_in_use() {
 async fn a_lock_ends_a_sign_in_that_is_still_waiting() {
     let (data, _) = demo::create().await.expect("sample data");
     let s = server(&data);
-    let e = Arc::new(Engine::new(dir("waiting")));
+    let e = Arc::new(Engine::open(&dir("waiting")).expect("opens"));
     for path in ["/prelogin", "/connect/token", "/api/sync"] {
         s.set(|w| {
             w.held = Some(path);
@@ -1257,7 +1365,7 @@ async fn a_lock_ends_a_sign_in_that_is_still_waiting() {
 async fn every_second_step_is_asked_for_and_sent_as_the_protocol_wants() {
     let (data, _) = demo::create().await.expect("sample data");
     let s = server(&data);
-    let e = Engine::new(dir("steps"));
+    let e = Engine::open(&dir("steps")).expect("opens");
     // Authenticator, email, Duo (which this app cannot do), YubiKey, recovery code.
     s.set(|w| w.providers = vec![3, 0, 2, 1]);
     assert_eq!(
@@ -1320,16 +1428,18 @@ async fn every_second_step_is_asked_for_and_sent_as_the_protocol_wants() {
 async fn two_answers_about_the_password_must_agree() {
     let (data, _) = demo::create().await.expect("sample data");
     let s = server(&data);
-    let e = Engine::new(dir("kdf"));
+    let e = Engine::open(&dir("kdf")).expect("opens");
     s.set(|w| w.kdf["iterations"] = json!(6000));
     assert_eq!(e.go("sign_in", s.login()).await, Err(Error::Kdf));
     // Out of the limits: nothing derived from the password is sent.
-    s.set(|w| {
-        w.kdf["iterations"] = json!(4999);
-        w.log.clear();
-    });
-    assert_eq!(e.go("sign_in", s.login()).await, Err(Error::Kdf));
-    assert_eq!((s.count("/connect/token"), s.count("/prelogin")), (0, 1));
+    for (iterations, no) in [(4999, Error::KdfTooLow), (2_000_001, Error::Kdf)] {
+        s.set(|w| {
+            w.kdf["iterations"] = json!(iterations);
+            w.log.clear();
+        });
+        assert_eq!(e.go("sign_in", s.login()).await, Err(no));
+        assert_eq!((s.count("/connect/token"), s.count("/prelogin")), (0, 1));
+    }
     assert_eq!(e.status()["phase"], "signed_out");
 }
 
@@ -1419,7 +1529,10 @@ async fn an_older_or_foreign_copy_is_not_opened() {
     );
 
     // The keyring may be one behind, when the app was stopped in between.
-    let open = async |session: &Value| Engine::new(d.clone()).go("restore", session.clone()).await;
+    let open = async |session: &Value| {
+        let e = Engine::open(&copied(&d)).expect("opens");
+        e.go("restore", session.clone()).await
+    };
     assert!(open(&first).await.is_ok());
     assert!(open(&second).await.is_ok());
     let new = std::fs::read(cache::path(&d)).expect("reads");
@@ -1460,4 +1573,469 @@ async fn signing_out_deletes_the_copy_or_says_that_it_could_not() {
     assert_eq!(st["copyRemains"], false);
     assert!(!cache::path(&d).exists());
     assert!(matches!(e.take_session(), None | Some(None)));
+}
+
+/// A second copy of the app beside one that hears a refusal: it gets nothing, and it cannot give the
+/// permission back afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_apps_and_a_refusal() {
+    let (s, e, d) = signed_in("two").await;
+    let old = e.take_session().expect("changed").expect("session");
+    drop(e);
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    // Something is new, so a whole sync follows the first answer.
+    s.change(|_| ());
+    s.set(|w| {
+        w.held = Some("/revision-date");
+        w.log.clear();
+    });
+    let mut first = start_app("an_app_to_be_killed", &json!({ "dir": d, "session": old }));
+    s.arrives("/revision-date").await;
+    // The first one is in the middle of a sync. The second one starts, also with the old entry.
+    let before = content(&d);
+    assert_eq!(Engine::open(&d).err(), Some(Error::InUse));
+    assert_eq!(content(&d), before);
+    s.set(|w| {
+        w.standing = Standing::Disabled;
+        w.instead = vec![("/api/", 401, answers::unauthorized())];
+        w.held = None;
+    });
+    // It had its answer already; the next one is the refusal.
+    let start = Instant::now();
+    while permitted(&d) && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!permitted(&d), "it never said no");
+    assert_eq!(Engine::open(&d).err(), Some(Error::InUse));
+    assert!(!permitted(&d));
+    first.kill().expect("kills");
+    first.wait().expect("ends");
+    s.set(|w| w.instead.clear());
+    let second = reopened(&d, &old).await;
+    assert_eq!(second.status()["unconfirmed"], true);
+    drop(second);
+    assert_asks_first(&s, &d, &copy, &old, Error::SessionEnded).await;
+}
+
+/// Another process of this test, which runs only the test of this name.
+fn start_app(test: &str, given: &Value) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([test, "--exact", "--ignored"])
+        .env("KYVAULT_TEST_APP", given.to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("starts")
+}
+
+/// Where the app stops while somebody signs in again.
+const STOPS: [&str; 9] = [
+    "signed in",
+    "keyring has both",
+    // In the middle of writing the copy, just before the kernel does the step.
+    "unlink",
+    "sync",
+    "rename",
+    "permission",
+    "copy is there",
+    "keyring has one",
+    "never",
+];
+
+/// Not a test of its own: signs in again after an ended session and stops at the given step. The file
+/// `keyring` stands for the keyring.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_kill_during_a_new_sign_in_leaves_a_copy_that_opens"]
+async fn an_app_that_signs_in_again() {
+    use seccomp::{Answer, Rule};
+    let Ok(given) = std::env::var("KYVAULT_TEST_APP") else {
+        return;
+    };
+    let given: Value = serde_json::from_str(&given).expect("json");
+    let text = |n: &str| given[n].as_str().expect("text").to_owned();
+    let (d, keyring, stop) = (text("dir"), text("keyring"), text("stop"));
+    let at = |step: &str| {
+        if stop == step {
+            // SAFETY: ends this process at once.
+            unsafe { libc::raise(libc::SIGKILL) };
+        }
+    };
+    let e = reopened(Path::new(&d), &given["session"]).await;
+    e.go("sign_in", given["login"].clone()).await.expect("in");
+    at("signed in");
+    let store = || {
+        let entry = e.take_session().expect("changed").expect("session");
+        std::fs::write(&keyring, entry.to_string()).expect("writes");
+    };
+    store();
+    at("keyring has both");
+    let private = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let flags = u32::try_from(libc::O_RDWR | private).expect("fits");
+    let (call, argument) = match &*stop {
+        "unlink" => (libc::SYS_unlinkat, None),
+        "sync" => (libc::SYS_fsync, None),
+        "rename" => (libc::SYS_renameat, None),
+        "permission" => (libc::SYS_openat, Some((2, flags))),
+        _ => (-1, None),
+    };
+    if call >= 0 {
+        seccomp::install(&[Rule {
+            call,
+            argument,
+            answer: Answer::Kill,
+        }]);
+    }
+    let st = e.go("persist", json!({ "on": true })).await.expect("keeps");
+    assert_eq!(st["copyFailed"], false);
+    at("copy is there");
+    store();
+    at("keyring has one");
+}
+
+/// Signing in again changes the key of the copy. Whenever the app is stopped on the way, there is a copy
+/// that the keyring has the key for: the old one, which then asks for a new sign-in, or the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_during_a_new_sign_in_leaves_a_copy_that_opens() {
+    for (another, stop) in [false, true]
+        .into_iter()
+        .flat_map(|a| STOPS.map(|stop| (a, stop)))
+    {
+        let name = format!("again-{another}-{}", stop.replace(' ', "-"));
+        let (s, e, d) = signed_in(&name).await;
+        let _ = e.take_session();
+        let copy = std::fs::read(cache::path(&d)).expect("reads");
+        s.change(|w| w.sync["profile"]["securityStamp"] = json!("two"));
+        assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+        let ended = e.take_session().expect("changed").expect("session");
+        drop(e);
+        if another {
+            s.change(|w| {
+                w.sync["profile"]["id"] = json!("0b9b2ba0-7a0f-4b0f-9a55-000000000009");
+                w.sync["ciphers"] = json!([]);
+            });
+        }
+        let keyring = d.with_extension("keyring");
+        std::fs::write(&keyring, ended.to_string()).expect("writes");
+        let given = json!({ "dir": d, "keyring": keyring, "session": ended, "login": s.login(), "stop": stop });
+        let end = start_app("an_app_that_signs_in_again", &given).wait();
+        assert_eq!(end.expect("ends").success(), stop == "never", "{name}");
+
+        let entry = std::fs::read_to_string(&keyring).expect("reads");
+        let entry: Value = serde_json::from_str(&entry).expect("json");
+        let e = reopened(&d, &entry).await;
+        let place = STOPS.iter().position(|x| *x == stop).expect("known");
+        let new_one = place > 4;
+        assert_eq!(e.status()["ended"], !new_one, "{name}");
+        if new_one {
+            e.go("unlock", password()).await.expect("opens");
+            let rows = e.go("list", json!({})).await.expect("lists");
+            let rows = rows.as_array().map(Vec::len);
+            assert_eq!(rows, Some(if another { 0 } else { 7 }), "{name}");
+        } else {
+            let got = e.go("unlock", password()).await;
+            assert_eq!(got, Err(Error::SessionEnded), "{name}");
+            assert_eq!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+            e.go("sign_in", s.login()).await.expect("signs in");
+        }
+        // One key again as soon as one is enough.
+        e.go("persist", json!({ "on": true })).await.expect("keeps");
+        let last = e.take_session().flatten().unwrap_or(entry);
+        assert_eq!(last["old"], Value::Null, "{name}");
+        drop(e);
+        assert_eq!(reopened(&d, &last).await.status()["ended"], false);
+        let _ = (std::fs::remove_dir_all(&d), std::fs::remove_file(&keyring));
+    }
+}
+
+/// The disk is full or read-only: the vault opens with what the server sent, and the app says that the
+/// copy is not up to date.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_cannot_be_written_stops_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, e, d) = signed_in("read-only").await;
+    let old = e.take_session().expect("changed").expect("session");
+    drop(e);
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    let mode = |p: &Path, m| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).expect("mode");
+    };
+    let all = ["vault.offline", "vault.cache", "vault.lock"];
+    all.iter().for_each(|f| mode(&d.join(f), 0o400));
+    mode(&d, 0o500);
+    let e = reopened(&d, &old).await;
+    assert_eq!(e.status()["unconfirmed"], true);
+    let asked = s.count("/api/sync");
+    let st = e.go("unlock", password()).await.expect("opens");
+    assert_eq!(s.count("/api/sync"), asked + 1);
+    assert_eq!(
+        (&st["phase"], &st["copyFailed"]),
+        (&json!("unlocked"), &json!(true))
+    );
+    // Changes go on, too.
+    let id = id_of(&e, "Example Shop").await;
+    let form = form_of(&e, &id).await;
+    e.go("save", json!({ "form": form })).await.expect("saves");
+    e.go("save_folder", json!({ "name": "New" }))
+        .await
+        .expect("saves");
+    assert_eq!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+    // A new sign-in keeps the old copy and its key, because it is still the only one.
+    s.change(|w| w.sync["profile"]["securityStamp"] = json!("two"));
+    assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+    for _ in 0..2 {
+        e.go("sign_in", s.login()).await.expect("signs in");
+        let st = e
+            .go("persist", json!({ "on": true }))
+            .await
+            .expect("goes on");
+        assert_eq!(st["copyFailed"], true);
+        let both = e.take_session().expect("changed").expect("session");
+        assert_eq!(both["old"]["key_id"], old["key_id"]);
+        assert_eq!(both["old"]["old"], Value::Null);
+        s.change(|w| {
+            let next = format!("{}+", w.sync["profile"]["securityStamp"]);
+            w.sync["profile"]["securityStamp"] = json!(next);
+        });
+        assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+    }
+    mode(&d, 0o700);
+    e.go("sign_in", s.login()).await.expect("signs in");
+    let st = e.go("persist", json!({ "on": true })).await.expect("keeps");
+    assert_eq!(st["copyFailed"], false);
+    assert_ne!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+}
+
+impl Server {
+    fn find(&self, id: &str) -> Value {
+        self.world.lock().expect("world").item(id).clone()
+    }
+
+    fn total(&self, list: &str) -> usize {
+        let w = self.world.lock().expect("world");
+        w.sync[list].as_array().map_or(0, Vec::len)
+    }
+}
+
+/// A sample vault with two collections more in its organisation.
+async fn with_collections() -> VaultData {
+    let (mut data, _) = demo::create().await.expect("sample data");
+    let one = serde_json::to_value(&data.collections[0]).expect("json");
+    for n in 1..=2 {
+        let mut c = one.clone();
+        c["id"] = json!(format!("0b9b2ba0-7a0f-4b0f-9a55-00000000010{n}"));
+        data.collections
+            .push(serde_json::from_value(c).expect("collection"));
+    }
+    data
+}
+
+/// The text and the collections of a shared item are two requests. Whatever becomes of the second, the
+/// app says that the item was saved, and what it knows about the collections.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_item_is_saved_even_when_its_collections_are_not() {
+    let data = with_collections().await;
+    let ids: Vec<Value> = data.collections.iter().map(|c| json!(c.id)).collect();
+    let v2 = "/collections_v2";
+    let no = move |status| vec![(v2, status, json!({ "message": "no" }))];
+    type Set = Box<dyn Fn(&mut World, &str)>;
+    let cases: [(&str, Set, Result<(), Error>); 8] = [
+        ("works", Box::new(|_, _| ()), Ok(())),
+        (
+            "refused",
+            Box::new(move |w, _| w.instead = no(400)),
+            Err(Error::CollectionsNotChanged),
+        ),
+        (
+            "failed",
+            Box::new(move |w, _| w.instead = no(500)),
+            Err(Error::CollectionsNotChanged),
+        ),
+        (
+            "answer lost",
+            Box::new(move |w, _| w.lost = Some(v2)),
+            Ok(()),
+        ),
+        (
+            "halfway",
+            Box::new({
+                let one = ids[1].clone();
+                move |w, id| {
+                    w.instead = no(500);
+                    w.item(id)["collectionIds"] = json!([one]);
+                }
+            }),
+            Err(Error::CollectionsUnsure),
+        ),
+        (
+            "nobody knows",
+            Box::new(move |w, _| {
+                w.instead = no(500);
+                w.instead.extend(outage_of_sync());
+            }),
+            Err(Error::CollectionsUnsure),
+        ),
+        (
+            "no session any more",
+            Box::new(move |w, _| {
+                w.instead = vec![(v2, 401, Value::Null), ("/token", 400, answers::ended())];
+            }),
+            Err(Error::CollectionsNotChanged),
+        ),
+        (
+            "out of sight",
+            Box::new(move |w, id| {
+                w.instead = vec![(v2, 200, json!({ "unavailable": true, "cipher": null }))];
+                let all = w.sync["ciphers"].as_array_mut().expect("items");
+                all.iter_mut()
+                    .filter(|c| c["id"] == id)
+                    .for_each(|c| c["hidden"] = json!(true));
+            }),
+            Ok(()),
+        ),
+    ];
+    for (name, set, want) in cases {
+        let (s, e, _) = signed_in_with(&format!("two-{}", name.replace(' ', "-")), &data).await;
+        let id = id_of(&e, "Home Wi-Fi").await;
+        let mut form = form_of(&e, &id).await;
+        form["login"]["password"] = json!("new text");
+        form["collectionIds"] = json!([ids[1], ids[2]]);
+        s.set(|w| {
+            w.log.clear();
+            set(w, &id);
+        });
+        let got = e.go("save", json!({ "form": form })).await;
+        assert_eq!(got.clone().map(|_| ()), want, "{name}");
+        if name == "out of sight" {
+            assert_eq!(got.expect("saved")["gone"], true);
+            assert_eq!(
+                e.go("item", json!({ "id": id })).await,
+                Err(Error::NotFound)
+            );
+            continue;
+        }
+        if name == "no session any more" {
+            assert_eq!(e.status()["ended"], true);
+            continue;
+        }
+        assert_eq!(secret(&e, &id).await, "new text", "{name}");
+        // The next edit starts from what the server has.
+        let writes = s.writes();
+        let next = json!({ "form": form_of(&e, &id).await });
+        if name == "nobody knows" {
+            assert_eq!(e.go("save", next.clone()).await, Err(Error::Offline));
+            assert_eq!(s.writes(), writes, "something was sent before the sync");
+        }
+        s.set(|w| {
+            w.instead.clear();
+            w.lost = None;
+        });
+        e.go("save", next).await.expect(name);
+        let shown = e.go("item", json!({ "id": id })).await.expect("item");
+        let there = s.find(&id)["collectionIds"].clone();
+        assert_eq!(shown["collectionIds"], there, "{name}");
+    }
+}
+
+fn outage_of_sync() -> Vec<(&'static str, u16, Value)> {
+    vec![
+        ("/api/sync", 503, Value::Null),
+        ("/revision-date", 503, Value::Null),
+    ]
+}
+
+/// The answer to a change gets lost: the app looks for what it sent, and nothing is made twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_answer_is_lost_is_looked_for() {
+    let (s, e, _) = signed_in("lost").await;
+    let (items, folders) = (s.total("ciphers"), s.total("folders"));
+    let new = |draft: &str, name: &str| json!({ "form": { "type": "login", "name": name, "draft": draft, "login": { "password": "p" } } });
+    s.set(|w| w.lost = Some(" /api/"));
+    // Everything is lost, also the sync. Nobody knows, and the next change waits for a sync.
+    let got = e.go("save", new("one", "Late")).await;
+    assert_eq!(got, Err(Error::Unsure));
+    assert_eq!(s.total("ciphers"), items + 1, "it did arrive");
+    let id = id_of(&e, "Example Shop").await;
+    let writes = s.writes();
+    let on = json!({ "id": id, "on": true });
+    assert_eq!(e.go("set_favorite", on.clone()).await, Err(Error::Offline));
+    assert_eq!(s.writes(), writes);
+    // The second time gets lost as well, and has another name. Either could be the one that arrived.
+    s.set(|w| {
+        w.lost = None;
+        w.lost_from = Some("PUT /api/ciphers");
+    });
+    let got = e.go("save", new("one", "Late again")).await;
+    assert_eq!(got, Err(Error::Unsure));
+    assert_eq!(s.total("ciphers"), items + 1, "made twice");
+    // The same form once more, changed a little: one item, with the newer text.
+    s.set(|w| {
+        w.lost = None;
+        w.lost_from = None;
+    });
+    let made = e
+        .go("save", new("one", "Late, twice"))
+        .await
+        .expect("saves");
+    assert_eq!(s.total("ciphers"), items + 1, "made twice");
+    let shown = e.go("item", json!({ "id": made["id"] })).await;
+    assert_eq!(shown.expect("item")["name"], "Late, twice");
+    // A form of its own is an item of its own.
+    e.go("save", new("two", "Late, twice"))
+        .await
+        .expect("saves");
+    assert_eq!(s.total("ciphers"), items + 2);
+
+    // From here on the sync works, so each of these is found at once.
+    s.set(|w| w.lost = Some("/api/ciphers"));
+    let made = e.go("save", new("three", "Found")).await.expect("found");
+    let made = made["id"].as_str().expect("id").to_owned();
+    assert_eq!(s.total("ciphers"), items + 3);
+    e.go("set_favorite", json!({ "id": made, "on": true }))
+        .await
+        .expect("found");
+    assert_eq!(s.find(&made)["favorite"], true);
+    let mut form = form_of(&e, &made).await;
+    form["login"]["password"] = json!("changed");
+    e.go("save", json!({ "form": form })).await.expect("found");
+    assert_eq!(secret(&e, &made).await, "changed");
+    for method in ["trash", "restore_item", "trash"] {
+        e.go(method, json!({ "id": made })).await.expect("found");
+        let shown = e.go("item", json!({ "id": made })).await.expect("item");
+        assert_eq!(shown["trashed"], method == "trash");
+    }
+    e.go("delete", json!({ "id": made })).await.expect("found");
+    assert_eq!(s.total("ciphers"), items + 2);
+
+    // The same for folders.
+    s.set(|w| w.lost = Some(" /api/"));
+    let folder = json!({ "name": "Bills", "draft": "f" });
+    let got = e.go("save_folder", folder.clone()).await;
+    assert_eq!(got, Err(Error::Unsure));
+    s.set(|w| {
+        w.lost = None;
+        w.lost_from = Some("PUT /api/folders");
+    });
+    let again = json!({ "name": "Bills, again", "draft": "f" });
+    assert_eq!(e.go("save_folder", again).await, Err(Error::Unsure));
+    s.set(|w| {
+        w.lost = None;
+        w.lost_from = None;
+    });
+    let made = e.go("save_folder", folder).await.expect("changes it");
+    assert_eq!(s.total("folders"), folders + 1, "made twice");
+    s.set(|w| w.lost = Some("/api/folders"));
+    e.go("delete_folder", json!({ "id": made["id"] }))
+        .await
+        .expect("found");
+    assert_eq!(s.total("folders"), folders);
+
+    // It never arrived: said so, and sent again when asked to.
+    s.set(|w| {
+        w.lost = None;
+        w.instead = vec![("POST /api/ciphers", 500, Value::Null)];
+    });
+    let got = e.go("save", new("four", "Never")).await;
+    assert_eq!(got, Err(Error::Unsure));
+    s.set(|w| w.instead.clear());
+    e.go("save", new("four", "Never")).await.expect("saves");
+    assert_eq!(s.total("ciphers"), items + 3);
 }
