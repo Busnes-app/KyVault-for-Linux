@@ -27,18 +27,33 @@ fn out(v: &Value) -> *mut c_char {
 /// `data_dir` must be a valid NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kv_new(data_dir: *const c_char) -> *mut KvCore {
-    let dir = unsafe { CStr::from_ptr(data_dir) }.to_string_lossy().into_owned();
+    let dir = unsafe { CStr::from_ptr(data_dir) }
+        .to_string_lossy()
+        .into_owned();
     let made = catch_unwind(|| {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().ok()?;
-        Some(KvCore { runtime, engine: Engine::new(PathBuf::from(dir)) })
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .ok()?;
+        Some(KvCore {
+            runtime,
+            engine: Engine::new(PathBuf::from(dir)),
+        })
     });
-    made.ok().flatten().map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(c)))
+    made.ok()
+        .flatten()
+        .map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(c)))
 }
 
 /// # Safety
 /// `core` must come from `kv_new`; `method` and `params` must be valid NUL-terminated strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kv_call(core: *const KvCore, method: *const c_char, params: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn kv_call(
+    core: *const KvCore,
+    method: *const c_char,
+    params: *const c_char,
+) -> *mut c_char {
     let core = unsafe { &*core };
     let method = unsafe { CStr::from_ptr(method) }.to_string_lossy();
     let params = unsafe { CStr::from_ptr(params) }.to_bytes();
