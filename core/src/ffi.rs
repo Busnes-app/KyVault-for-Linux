@@ -47,18 +47,23 @@ pub unsafe extern "C" fn kv_new(data_dir: *const c_char) -> *mut KvCore {
 }
 
 /// # Safety
-/// `core` must come from `kv_new`; `method` and `params` must be valid NUL-terminated strings.
+/// `core` must come from `kv_new`; `method` and `params` must be valid NUL-terminated strings, and
+/// nobody else may use `params` meanwhile: it is wiped as soon as it was read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kv_call(
     core: *const KvCore,
     method: *const c_char,
-    params: *const c_char,
+    params: *mut c_char,
 ) -> *mut c_char {
     let core = unsafe { &*core };
     let method = unsafe { CStr::from_ptr(method) }.to_string_lossy();
-    let params = unsafe { CStr::from_ptr(params) }.to_bytes();
+    // It can hold the master password or a whole form, and the command may wait for the network.
+    let params = unsafe {
+        std::slice::from_raw_parts_mut(params.cast::<u8>(), CStr::from_ptr(params).count_bytes())
+    };
     let result = catch_unwind(AssertUnwindSafe(|| {
         let p = serde_json::from_slice(params).unwrap_or(Value::Null);
+        params.zeroize();
         core.runtime.block_on(core.engine.call(&method, p))
     }));
     out(&match result {

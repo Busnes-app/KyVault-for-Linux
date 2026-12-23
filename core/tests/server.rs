@@ -8,6 +8,9 @@ use bitwarden_crypto::{
     EncString, Kdf, KeyEncryptable, PublicKey, SymmetricCryptoKey, SymmetricKeyAlgorithm,
     UnsignedSharedKey,
 };
+mod common;
+
+use common::Go;
 use kyvault_core::{engine::Engine, error::Error};
 use serde_json::{Value, json};
 
@@ -151,7 +154,7 @@ async fn token(a: &Account) -> String {
 async fn untrusted_certificate_is_refused() {
     let (e, _) = engine();
     let p = json!({ "server": server(), "email": "a@example.com", "password": PASSWORD });
-    assert_eq!(e.call("sign_in", p).await, Err(Error::Tls));
+    assert_eq!(e.go("sign_in", p).await, Err(Error::Tls));
 }
 
 /// A server that answers with a redirect to another one: nothing may follow it there.
@@ -176,7 +179,7 @@ async fn redirects_are_not_followed() {
     });
     let (e, _) = engine();
     let p = json!({ "server": format!("http://{from}"), "email": "a@example.com", "password": PASSWORD });
-    assert_eq!(e.call("sign_in", p).await, Err(Error::NotAVault));
+    assert_eq!(e.go("sign_in", p).await, Err(Error::NotAVault));
     other.set_nonblocking(true).expect("nonblocking");
     assert!(other.accept().is_err(), "the redirect was followed");
 }
@@ -187,20 +190,20 @@ async fn sign_in_write_sync_offline_and_resume() {
     let (one, dir) = engine();
     let mut wrong = login(&a);
     wrong["password"] = json!("nope");
-    assert_eq!(one.call("sign_in", wrong).await, Err(Error::WrongPassword));
-    let st = one.call("sign_in", login(&a)).await.expect("signs in");
+    assert_eq!(one.go("sign_in", wrong).await, Err(Error::WrongPassword));
+    let st = one.go("sign_in", login(&a)).await.expect("signs in");
     assert_eq!(
         (&st["phase"], &st["demo"]),
         (&json!("unlocked"), &json!(false))
     );
     let stored = one.take_session().expect("changed").expect("session");
-    one.call("persist", json!({ "on": true }))
+    one.go("persist", json!({ "on": true }))
         .await
         .expect("persists");
 
     // Every item type, a folder, then a second device sees all of it.
     let f = one
-        .call("save_folder", json!({ "name": "Bills" }))
+        .go("save_folder", json!({ "name": "Bills" }))
         .await
         .expect("folder");
     let forms = [
@@ -213,15 +216,15 @@ async fn sign_in_write_sync_offline_and_resume() {
     let mut ids = vec![];
     for form in forms {
         let r = one
-            .call("save", json!({ "form": form }))
+            .go("save", json!({ "form": form }))
             .await
             .expect("saves");
         ids.push(r["id"].as_str().expect("id").to_owned());
     }
     let (two, dir2) = engine();
-    two.call("sign_in", login(&a)).await.expect("second device");
+    two.go("sign_in", login(&a)).await.expect("second device");
     assert_eq!(
-        two.call("list", json!({}))
+        two.go("list", json!({}))
             .await
             .expect("list")
             .as_array()
@@ -229,7 +232,7 @@ async fn sign_in_write_sync_offline_and_resume() {
         Some(4)
     );
     let get = async |e: &Engine, id: &str, f: &str| {
-        e.call("secret", json!({ "id": id, "field": f }))
+        e.go("secret", json!({ "id": id, "field": f }))
             .await
             .map(|v| v["value"].clone())
     };
@@ -240,54 +243,50 @@ async fn sign_in_write_sync_offline_and_resume() {
     );
     assert_eq!(get(&two, &ids[2], "ssn").await, Ok(json!("000-00-0000")));
     assert_eq!(
-        two.call("item", json!({ "id": ids[3] }))
-            .await
-            .expect("note")["notes"],
+        two.go("item", json!({ "id": ids[3] })).await.expect("note")["notes"],
         "hello"
     );
 
     // An edit on one device reaches the other; a stale edit is refused by the server.
     let mut form = two
-        .call("edit_form", json!({ "id": ids[0] }))
+        .go("edit_form", json!({ "id": ids[0] }))
         .await
         .expect("form");
     form["login"]["password"] = json!("second");
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    two.call("save", json!({ "form": form }))
+    two.go("save", json!({ "form": form }))
         .await
         .expect("edits");
-    two.call("set_favorite", json!({ "id": ids[0], "on": true }))
+    two.go("set_favorite", json!({ "id": ids[0], "on": true }))
         .await
         .expect("favourite");
-    one.call("sync", json!({ "force": false }))
+    one.go("sync", json!({ "force": false }))
         .await
         .expect("syncs");
     assert_eq!(get(&one, &ids[0], "password").await, Ok(json!("second")));
     assert_eq!(get(&one, &ids[0], "history:0").await, Ok(json!("first")));
     assert_eq!(
-        one.call("item", json!({ "id": ids[0] }))
-            .await
-            .expect("item")["favorite"],
+        one.go("item", json!({ "id": ids[0] })).await.expect("item")["favorite"],
         true
     );
 
-    two.call("trash", json!({ "id": ids[3] }))
+    two.go("trash", json!({ "id": ids[3] }))
         .await
         .expect("trash");
-    two.call("restore_item", json!({ "id": ids[3] }))
+    two.go("restore_item", json!({ "id": ids[3] }))
         .await
         .expect("restore");
-    two.call("delete", json!({ "id": ids[3] }))
+    two.go("delete", json!({ "id": ids[3] }))
         .await
         .expect("delete");
-    two.call("delete_folder", json!({ "id": f["id"] }))
+    two.go("delete_folder", json!({ "id": f["id"] }))
         .await
         .expect("folder delete");
-    one.call("sync", json!({ "force": true }))
+    one.go("sync", json!({ "force": true }))
         .await
         .expect("syncs");
     assert_eq!(
-        one.call("list", json!({}))
+        one.go("list", json!({}))
             .await
             .expect("list")
             .as_array()
@@ -295,37 +294,29 @@ async fn sign_in_write_sync_offline_and_resume() {
         Some(3)
     );
     assert_eq!(
-        one.call("sections", Value::Null).await.expect("sections")["folders"],
+        one.go("sections", Value::Null).await.expect("sections")["folders"],
         json!([])
     );
 
-    // Restart with an unreachable server: the sealed cache opens with the password alone.
-    let mut offline = stored.clone();
-    offline["server"] = json!("https://127.0.0.1:9");
+    // The sealed copy opens with the password alone, and only for the server it came from.
+    let mut elsewhere = stored.clone();
+    elsewhere["server"] = json!("https://127.0.0.1:9");
     let three = Engine::new(dir.clone());
+    assert!(three.go("restore", elsewhere).await.is_err());
     assert_eq!(
-        three.call("restore", offline).await.expect("restores")["phase"],
+        three.go("restore", stored.clone()).await.expect("restores")["phase"],
         "locked"
     );
     three
-        .call("unlock", json!({ "password": PASSWORD }))
+        .go("unlock", json!({ "password": PASSWORD }))
         .await
-        .expect("unlocks offline");
+        .expect("unlocks without the server");
     assert_eq!(get(&three, &ids[0], "password").await, Ok(json!("second")));
-    assert_eq!(
-        three.call("sync", json!({ "force": true })).await,
-        Err(Error::Offline)
-    );
-    assert_eq!(
-        three.status()["phase"],
-        "unlocked",
-        "offline must not sign out"
-    );
 
     // Restart online: the refresh token still works.
     let four = Engine::new(dir.clone());
-    four.call("restore", stored).await.expect("restores");
-    four.call("sync", json!({ "force": true }))
+    four.go("restore", stored).await.expect("restores");
+    four.go("sync", json!({ "force": true }))
         .await
         .expect("syncs with refresh token");
 
@@ -339,7 +330,7 @@ async fn sign_in_write_sync_offline_and_resume() {
     .await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(
-        four.call("sync", json!({ "force": true })).await,
+        four.go("sync", json!({ "force": true })).await,
         Err(Error::SessionEnded)
     );
     assert_eq!(four.status()["phase"], "signed_out");
@@ -377,19 +368,16 @@ async fn authenticator_code_is_asked_for_and_checked() {
 
     let (e, _) = engine();
     assert_eq!(
-        e.call("sign_in", login(&a)).await,
+        e.go("sign_in", login(&a)).await,
         Err(Error::TwoFactorRequired(vec![0]))
     );
     let mut p = login(&a);
     p["provider"] = json!(0);
     p["code"] = json!("000000");
-    assert_eq!(
-        e.call("sign_in", p.clone()).await,
-        Err(Error::WrongTwoFactor)
-    );
+    assert_eq!(e.go("sign_in", p.clone()).await, Err(Error::WrongTwoFactor));
     // The server refuses a code step it has already seen, so use the next one.
     p["code"] = json!(code(30));
-    e.call("sign_in", p).await.expect("signs in with the code");
+    e.go("sign_in", p).await.expect("signs in with the code");
 }
 
 #[tokio::test]
@@ -406,8 +394,8 @@ async fn organisation_collections_are_read_and_written() {
     assert_eq!(s, 200, "{b}");
 
     let (e, _) = engine();
-    e.call("sign_in", login(&a)).await.expect("signs in");
-    let sec = e.call("sections", Value::Null).await.expect("sections");
+    e.go("sign_in", login(&a)).await.expect("signs in");
+    let sec = e.go("sections", Value::Null).await.expect("sections");
     assert_eq!(
         (
             &sec["collections"][0]["name"],
@@ -421,32 +409,27 @@ async fn organisation_collections_are_read_and_written() {
     let mut none = form.clone();
     none["collectionIds"] = json!([]);
     assert_eq!(
-        e.call("save", json!({ "form": none })).await,
+        e.go("save", json!({ "form": none })).await,
         Err(Error::Invalid("collection"))
     );
     let id = e
-        .call("save", json!({ "form": form }))
+        .go("save", json!({ "form": form }))
         .await
         .expect("creates")["id"]
         .clone();
-    let mut edit = e
-        .call("edit_form", json!({ "id": id }))
-        .await
-        .expect("form");
+    let mut edit = e.go("edit_form", json!({ "id": id })).await.expect("form");
     edit["login"]["password"] = json!("team two");
-    e.call("save", json!({ "form": edit }))
-        .await
-        .expect("edits");
+    e.go("save", json!({ "form": edit })).await.expect("edits");
 
     let (two, _) = engine();
-    two.call("sign_in", login(&a)).await.expect("second device");
+    two.go("sign_in", login(&a)).await.expect("second device");
     let rows = two
-        .call("list", json!({ "section": "collection", "id": col }))
+        .go("list", json!({ "section": "collection", "id": col }))
         .await
         .expect("lists");
     assert_eq!(rows[0]["name"], "Team login");
     assert_eq!(
-        two.call("secret", json!({ "id": id, "field": "password" }))
+        two.go("secret", json!({ "id": id, "field": "password" }))
             .await
             .expect("secret")["value"],
         "team two"
