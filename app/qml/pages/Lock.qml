@@ -33,6 +33,7 @@ FormFlick {
     KvText { width: parent.width; text: Vault.email; color: Theme.inkStrong; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WrapAnywhere }
     KvText { objectName: "accountServer"; visible: !Vault.demo; width: parent.width; text: i18n("Server: %1", Vault.server); font.pixelSize: 13; color: Theme.inkMuted; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WrapAnywhere }
     Banner { objectName: "refused"; text: Vault.removed ? i18n("The server says that this account no longer exists. The offline copy stays on this device until you sign out.") : Vault.disabled ? i18n("The server says that this account is switched off. Ask the person who runs it. The offline copy stays on this device until you sign out.") : ""; kind: "error" }
+    Banner { objectName: "unconfirmed"; text: Vault.unconfirmed ? i18n("Your vault opens only after the server confirms this account. You need a connection to the server for that.") : ""; kind: "warning" }
     KvField { id: password; objectName: "unlockPassword"; width: parent.width; label: i18n("Master password"); secret: true; onAccepted: root.submit() }
     Banner { text: root.error; kind: "error" }
     KvButton { objectName: "unlock"; width: parent.width; enabled: !root.busy; text: root.busy ? i18n("Unlocking…") : i18n("Unlock"); onClicked: root.submit() }
