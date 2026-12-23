@@ -10,4 +10,11 @@ Krotri Account sign-in is not available on Linux yet.
 - The account's server is shown in the menu, in Settings and on the lock screen.
 - Locking and signing out clear the search, typed text and anything the app copied, and a late answer never reaches the next account.
 - Signing out works at once, also while the server does not answer.
-- The package carries the licence texts of everything in it.
+- An edit never replaces a version of an item that you have not seen. The app shows both and keeps what you typed.
+- An item that asks for the master password shows nothing but its list row before it.
+- The offline copy belongs to one server, one account and one version. An older or foreign copy is not opened, and a copy
+  that cannot be deleted is reported.
+- Answers from a server have a size limit, and settings for the master password a lowest and a highest value.
+- A sync notices when the account's sessions were ended, its keys changed or the account no longer exists.
+- Items, folders, collections and organisations that cannot be read are counted and shown.
+- The app shows its licence, and the package and the app carry the licence texts of everything in it.

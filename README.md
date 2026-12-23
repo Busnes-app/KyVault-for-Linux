@@ -65,4 +65,5 @@ Report security problems as described in [SECURITY.md](SECURITY.md).
 GPL-3.0-only. Cryptography comes from the GPL parts of the
 [Bitwarden SDK](https://github.com/bitwarden/sdk-internal), built from source with its non-commercial guard on.
 This project is not affiliated with or endorsed by Bitwarden, Inc.
-Every other part and its licence is listed in [LICENSES](LICENSES/README.md).
+Every other part and its licence is listed in [LICENSES](LICENSES/README.md). The app shows them under
+**Settings, Licences**. The source of a release is the tag with its version in this repository.

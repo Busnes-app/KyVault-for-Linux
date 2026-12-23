@@ -8,13 +8,13 @@ Both sign in to a self-hosted server; neither can sign in to a hosted Krotri acc
 | Feature | Notes |
 | --- | --- |
 | Master-password sign-in | Self-hosted servers. PBKDF2 and Argon2id accounts |
-| Second step: authenticator app, email, YubiKey code, recovery code | Only the authenticator app is tested against a real server |
+| Second step: authenticator app, email, YubiKey code, recovery code | Only the authenticator app is tested against a real server; for the others, what is asked for and sent |
 | Refusing Krotri addresses in the self-hosted form | Krotri build only |
 | Showing which server the account belongs to | Menu, Settings, lock screen |
 | Unlock with the master password | Works offline |
-| View, add, edit, trash, restore and delete logins, cards, identities, notes | |
+| View, add, edit, trash, restore and delete logins, cards, identities, notes | An item that changed elsewhere during an edit is shown in both versions |
 | Custom fields | Text and hidden can be added; yes/no can be changed; linked fields are kept but not shown as links |
-| Master-password prompt for protected items | |
+| Master-password prompt for protected items | Nothing but the list row is shown before it |
 | Password history | |
 | Folders | |
 | Shared collections: read, add and edit items | Read-only and hidden-password rights are respected |

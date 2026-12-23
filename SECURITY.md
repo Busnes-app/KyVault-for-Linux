@@ -7,10 +7,16 @@ a public issue.
 
 - **Someone reading the disk.** The offline copy is encrypted with a random key kept in the desktop keyring, and
   the items inside stay encrypted with the account's own keys, which need the master password.
+  The copy is bound to its server and account. Somebody who can write to your files cannot put back an older one
+  unnoticed: the keyring knows which is the newest.
 - **Other apps of the same user, in part.** Core dumps and debugger access are switched off. Copied secrets are marked
   for clipboard managers and cleared. The Flatpak has no access to your files.
 - **The network.** HTTPS with the system's certificate authorities only. No redirects. Weak certificate keys are
-  refused.
+  refused, answers have a size limit, and settings that would make the master password cheap to guess are refused before
+  anything is derived from it.
+- **A lost update.** An edit is refused when the item changed since you opened it. You see both versions.
+- **An open vault behind a lock.** Locking ends work that waits for the network, and the app says "Locked" only when no
+  running work has keys any more.
 - **What the last account leaves behind.** Locking and signing out clear open pages, search, typed text and whatever the
   app put on the clipboard. An answer that arrives later is dropped. Signing out also deletes the offline copy and the
   keyring entry; only the server's address stays filled in.
@@ -19,7 +25,8 @@ a public issue.
 
 ## What it does not protect against
 
-- A self-hosted server you choose. It cannot read your items, but it can withhold, delete or replay them. The app always
+- A self-hosted server you choose. It cannot read your items, but it can withhold, delete or replay them.
+  The app follows the server's word on what is new; it cannot tell an old vault from a current one. The app always
   shows which server the account belongs to; an address that only looks like one you know is yours to notice.
 - A program running as the same user outside a sandbox can read the keyring, the screen and, on X11, the keyboard.
 - Memory is wiped where the SDK does so. Text that was shown on screen, typed or copied passes through Qt, which does not
