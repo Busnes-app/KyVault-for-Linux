@@ -13,7 +13,12 @@ use std::{
 mod common;
 
 use common::Go;
-use kyvault_core::{cache, demo, engine::Engine, error::Error};
+use kyvault_core::{
+    cache::{self, Store},
+    demo,
+    engine::Engine,
+    error::Error,
+};
 use serde_json::{Value, json};
 
 /// Refreshes tokens at once. For any other call it reports "METHOD path", then waits for the status to send.
@@ -73,14 +78,17 @@ async fn account(s: &Server, name: &str) -> (Arc<Engine>, PathBuf) {
     data.collections[0].read_only = true;
     let key = cache::new_key();
     let label = cache::Label {
+        key_id: "one",
         server: &s.url,
         user_id: &data.user_id,
         version: 1,
     };
-    cache::save(&dir, &key, label, &data).expect("saves");
-    cache::allow_offline(&dir).expect("allows");
-    let e = Arc::new(Engine::new(dir.clone()));
-    let session = json!({ "server": s.url, "email": demo::EMAIL, "device_id": "d", "refresh_token": "r", "cache_key": key,
+    let store = Store::open(&dir).expect("opens");
+    store.save(&key, label, &data).expect("saves");
+    store.allow_offline().expect("allows");
+    drop(store);
+    let e = Arc::new(Engine::open(&dir).expect("opens"));
+    let session = json!({ "server": s.url, "email": demo::EMAIL, "device_id": "d", "refresh_token": "r", "cache_key": key, "key_id": "one",
         "user_id": data.user_id, "cache_version": 1 });
     e.go("restore", session).await.expect("restores");
     e.go("unlock", json!({ "password": demo::PASSWORD }))

@@ -1,7 +1,12 @@
 //! What the app adds to a command: the moment it was given in, the account whose session the keyring took,
 //! and which version of an item its page shows. A test that is about these uses `Engine::call` or sets them itself.
 
-use kyvault_core::{engine::Engine, error::Result};
+use std::path::{Path, PathBuf};
+
+use kyvault_core::{
+    engine::Engine,
+    error::{Error, Result},
+};
 use serde_json::{Value, json};
 
 pub trait Go {
@@ -26,6 +31,33 @@ impl Go for Engine {
         }
         self.call(method, p).await
     }
+}
+
+/// The data folder as it is now, for an app that starts with it while the first one goes on. In one
+/// folder two of them cannot be: `lock.rs` and `two_apps_and_a_refusal` are about that.
+#[allow(dead_code)]
+pub fn copied(d: &Path) -> PathBuf {
+    let to = d.with_extension(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir(&to).expect("folder");
+    for f in std::fs::read_dir(d).expect("lists").flatten() {
+        if f.file_name() != "vault.lock" {
+            std::fs::copy(f.path(), to.join(f.file_name())).expect("copies");
+        }
+    }
+    to
+}
+
+/// An app in a folder that an earlier one had. A process that another test starts has a copy of every open
+/// file for the moment before it is itself, so the lock may live that much longer.
+#[allow(dead_code)]
+pub fn again(d: &Path) -> Engine {
+    for _ in 0..500 {
+        match Engine::open(d) {
+            Err(Error::InUse) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            e => return e.expect("opens"),
+        }
+    }
+    panic!("still in use");
 }
 
 /// How KyVault's server refuses somebody. `server.rs` compares these with a real one, and the stand-in

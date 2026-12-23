@@ -7,13 +7,20 @@
 //! Work that has a password, keys or decrypted items in its hands carries a `Hold`. A lock says that
 //! the keys are gone only when no such work is left. None of it waits for the network, except where
 //! a lock ends that wait.
+//!
+//! An engine has its data folder for itself (`cache::Store`), from before it reads anything there until
+//! it is dropped.
+//!
+//! A change that was sent and not confirmed is `Error::Unsure`. Then the engine syncs and looks for it by
+//! something it made itself: the encrypted name, which is different every time. Until a sync worked, no
+//! further change is made.
 
 #![allow(deprecated)] // FoldersClient encrypt/decrypt: the replacements need the SDK state database.
 
 use std::{
     collections::HashSet,
     future::Future,
-    path::PathBuf,
+    path::Path,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -35,7 +42,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
-    cache,
+    cache::{self, Store},
     data::{self, VaultData},
     demo,
     error::{Error, Result},
@@ -69,9 +76,12 @@ struct State {
     demo: bool,
     data: Option<VaultData>,
     open: Option<Open>,
-    /// Copy of the session's non-secret parts for the UI, plus the cache key.
+    /// Copy of the session's non-secret parts for the UI, plus the cache key and its name.
     server: String,
     cache_key: Option<String>,
+    key_id: String,
+    /// The session whose copy is still the one on the disk. It goes when the copy of this one is there.
+    old: Option<Box<Session>>,
     /// Of the offline copy written last. The keyring learns it with the session.
     cache_version: u64,
     /// The server ended the session. The copy stays, and nothing opens before a new sign-in.
@@ -83,9 +93,46 @@ struct State {
     unconfirmed: bool,
     /// Set by the host only after the keyring accepted the session.
     persist: bool,
+    /// A change was sent and not confirmed. The next one waits for a whole sync.
+    must_sync: bool,
+    /// New items and folders that were sent and not confirmed.
+    drafts: Vec<Draft>,
+}
+
+/// The form of a new item or folder can be sent again. What came of the first time is found by the
+/// encrypted name, and then changed instead of made twice.
+struct Draft {
+    /// The host's name for the form.
+    form: String,
+    sent_name: String,
+}
+
+fn has_name(c: &Cipher, sent: &str) -> bool {
+    c.name.as_ref().is_some_and(|n| n.to_string() == sent)
+}
+
+fn has_id(c: &Cipher, id: &str) -> bool {
+    c.id.is_some_and(|i| i.to_string() == id)
 }
 
 impl State {
+    /// The keyring's entry for this session. It is `ended` rather than the token that decides later.
+    fn entry(&self, s: &Session) -> Session {
+        Session {
+            cache_version: self.cache_version,
+            ended: self.ended,
+            refused: self.refused,
+            old: self.old.clone(),
+            refresh_token: if self.ended {
+                String::new()
+            } else {
+                s.refresh_token.clone()
+            },
+            access_token: None,
+            ..s.clone()
+        }
+    }
+
     /// The epoch to work in. Refuses a command that was given before the last lock or sign-out but
     /// had to wait for a worker: an unlock must not follow the lock, nor a save the next account.
     /// A command that does not say when it was given is refused as well.
@@ -127,7 +174,8 @@ struct At {
 }
 
 pub struct Engine {
-    dir: PathBuf,
+    /// Also held while the copy is written or removed, so a late write cannot bring it back.
+    disk: Mutex<Store>,
     state: Mutex<State>,
     /// The session and the account number it was made for; any other number means it is dead.
     session: tokio::sync::Mutex<Option<(u64, Session)>>,
@@ -140,8 +188,8 @@ pub struct Engine {
     holds: watch::Sender<usize>,
     /// An offline copy could not be deleted.
     copy_remains: AtomicBool,
-    /// Held while the offline copy is written or removed, so a late write cannot bring it back.
-    disk: Mutex<()>,
+    /// The last copy could not be written. The one from before, if there is one, is still there.
+    copy_failed: AtomicBool,
     /// Last session handed to the host for the keyring.
     exported: Mutex<Option<Session>>,
     /// Kept in memory when the server is unreachable at start.
@@ -184,19 +232,21 @@ fn s<'a>(p: &'a Value, name: &str) -> &'a str {
 }
 
 impl Engine {
-    pub fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
+    /// Refuses, and reads nothing, when another process has the folder or it cannot be used safely.
+    pub fn open(dir: &Path) -> Result<Self> {
+        let store = Store::open(dir)?;
+        Ok(Self {
+            disk: Mutex::new(store),
             state: Mutex::default(),
             session: tokio::sync::Mutex::new(None),
             changes: tokio::sync::Mutex::new(()),
             epoch: watch::Sender::new(0),
             holds: watch::Sender::new(0),
             copy_remains: AtomicBool::new(false),
-            disk: Mutex::new(()),
+            copy_failed: AtomicBool::new(false),
             exported: Mutex::new(None),
             http: Http::new(),
-        }
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -245,10 +295,87 @@ impl Engine {
         }
     }
 
-    /// Waits for the turn to change the vault. A lock ends the wait.
-    async fn turn(&self, epoch: u64) -> Result<tokio::sync::MutexGuard<'_, ()>> {
-        self.until_locked(epoch, async { Ok(self.changes.lock().await) })
-            .await
+    /// Waits for the turn to change the vault. A lock ends the wait. After a change that nobody
+    /// confirmed the vault is fetched first.
+    async fn turn(&self, at: At) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let turn = async {
+            let turn = self.changes.lock().await;
+            if self.state().must_sync {
+                Box::pin(self.sync_in_turn(at.account, true)).await?;
+            }
+            Ok(turn)
+        };
+        self.until_locked(at.epoch, turn).await
+    }
+
+    /// After `Error::Unsure`: fetches the vault and looks whether the change is in it. When it is not, it
+    /// may still come. The caller has the turn, and no `Hold`.
+    async fn look<T>(&self, account: u64, found: impl Fn(&VaultData) -> Option<T>) -> Result<T> {
+        {
+            let mut st = self.state();
+            if st.account != account {
+                return Err(Error::Superseded);
+            }
+            st.must_sync = true;
+        }
+        let synced = Box::pin(self.sync_in_turn(account, true)).await;
+        let st = self.state();
+        if st.account != account {
+            return Err(Error::Superseded);
+        }
+        synced
+            .ok()
+            .and_then(|()| st.data.as_ref().and_then(found))
+            .ok_or(Error::Unsure)
+    }
+
+    /// Sends a change and returns what the server made of it, also when its answer got lost. Without a
+    /// `body` the answer may be empty.
+    async fn send<T>(
+        &self,
+        account: u64,
+        (method, path): (Method, &str),
+        body: Option<&Value>,
+        parse: impl Fn(Value) -> Result<T>,
+        found: impl Fn(&VaultData) -> Option<T>,
+    ) -> Result<T> {
+        let answer = self.api(account, method, path, body).await;
+        // It says yes and then something else: what it did is not known either.
+        match answer.and_then(|v| parse(v).map_err(|_| Error::Unsure)) {
+            Err(Error::Unsure) => self.look(account, found).await,
+            done => done,
+        }
+    }
+
+    /// Notes that this form was sent once more, or that the answer came and nothing needs finding.
+    fn note_draft(&self, account: u64, form: &str, sent_name: Option<&str>) {
+        let mut st = self.state();
+        if st.account != account || form.is_empty() {
+            return;
+        }
+        match sent_name {
+            // The names from before stay: any of them may be the one that arrived.
+            Some(n) => st.drafts.push(Draft {
+                form: form.into(),
+                sent_name: n.into(),
+            }),
+            None => st.drafts.retain(|d| d.form != form),
+        }
+    }
+
+    /// The names this form was sent with before, without an answer. The vault is fetched again then: one
+    /// of the requests may have arrived since.
+    async fn sent_before(&self, at: At, form: &str) -> Result<Vec<String>> {
+        let sent: Vec<_> = {
+            let st = self.state();
+            let mine = st.drafts.iter().filter(|d| d.form == form);
+            mine.map(|d| d.sent_name.clone()).collect()
+        };
+        if !sent.is_empty() {
+            self.until_locked(at.epoch, Box::pin(self.sync_in_turn(at.account, true)))
+                .await?;
+        }
+        Ok(sent)
     }
 
     /// Opens the items. Stops when the vault was locked since; the caller has a `Hold`.
@@ -379,6 +506,7 @@ impl Engine {
             "disabled": st.refused == Some(Refused::Disabled),
             "unconfirmed": st.unconfirmed,
             "copyRemains": self.copy_remains.load(Ordering::Relaxed),
+            "copyFailed": self.copy_failed.load(Ordering::Relaxed),
             "settling": self.keys_in_use() > 0 && st.open.is_none(),
             "stored": st.persist,
             "epoch": st.epoch,
@@ -395,28 +523,12 @@ impl Engine {
 
     /// The same with the number of the account it belongs to, which `persist` wants back.
     pub fn take_session_of(&self) -> Option<(u64, Option<Value>)> {
-        let (account, version, ended, refused) = {
+        let slot = self.session.try_lock().ok()?;
+        let (account, now) = {
             let st = self.state();
-            (st.account, st.cache_version, st.ended, st.refused)
+            let mine = slot.as_ref().filter(|(a, _)| *a == st.account);
+            (st.account, mine.map(|(_, s)| st.entry(s)))
         };
-        let now = self
-            .session
-            .try_lock()
-            .ok()?
-            .clone()
-            .filter(|(a, _)| *a == account)
-            .map(|(_, s)| Session {
-                cache_version: version,
-                ended,
-                refused,
-                refresh_token: if ended {
-                    String::new()
-                } else {
-                    s.refresh_token
-                },
-                access_token: None,
-                ..s
-            });
         let mut last = self
             .exported
             .lock()
@@ -428,20 +540,33 @@ impl Engine {
         Some((account, now.and_then(|n| serde_json::to_value(n).ok())))
     }
 
-    /// Continues a stored session. Without a readable cache the user signs in again.
+    /// Continues a stored session. Without a readable cache the user signs in again. The keyring has two
+    /// when the app was stopped after a new sign-in, before the new copy was on the disk: the copy says
+    /// whose it is.
     async fn restore(&self, p: Value) -> Result<Value> {
-        let session: Session = serde_json::from_value(p.clone())?;
-        net::parse_server(&session.server)?;
-        let allowed = cache::offline_allowed(&self.dir);
-        let (data, version) = cache::load(
-            &self.dir,
-            &session.cache_key,
-            cache::Label {
+        let given: Session = serde_json::from_value(p.clone())?;
+        for s in [Some(&given), given.old.as_deref()].into_iter().flatten() {
+            net::parse_server(&s.server)?;
+        }
+        let (session, allowed, (data, version)) = {
+            let store = self.disk();
+            let key_id = store.key_id()?;
+            let session = match &given.old {
+                Some(old) if old.key_id == key_id => (**old).clone(),
+                _ => Session {
+                    old: None,
+                    ..given.clone()
+                },
+            };
+            let label = cache::Label {
+                key_id: &session.key_id,
                 server: &session.server,
                 user_id: &session.user_id,
                 version: session.cache_version,
-            },
-        )?;
+            };
+            let copy = store.load(&session.cache_key, label)?;
+            (session, store.offline_allowed(), copy)
+        };
         let account = {
             let mut st = self.state();
             st.in_time(&p)?;
@@ -450,6 +575,7 @@ impl Engine {
             }
             st.server = session.server.clone();
             st.cache_key = Some(session.cache_key.clone());
+            st.key_id = session.key_id.clone();
             st.cache_version = version;
             st.ended = session.ended;
             st.refused = session.refused;
@@ -461,13 +587,14 @@ impl Engine {
         *self
             .exported
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(given);
         *self.session.lock().await = Some((account, session));
         Ok(self.status())
     }
 
     /// `on` comes after the keyring took a session, and says of which account it was: the next one's
-    /// key may not be there yet.
+    /// key may not be there yet. Off means that nothing can open the copy; `dropped` says that there
+    /// was one.
     fn persist(&self, p: &Value) -> Result<Value> {
         let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
         let was = {
@@ -477,63 +604,77 @@ impl Engine {
             }
             std::mem::replace(&mut st.persist, on)
         };
+        let mut dropped = false;
         if !on {
+            dropped = self.disk().holds_copy();
             // Reported in `status`, where it stays until a later attempt works.
-            let _ = self.remove_cache();
+            self.remove_cache();
+            dropped &= !self.copy_remains.load(Ordering::Relaxed);
         } else if !was {
-            self.write_cache()?;
+            self.write_cache();
         }
-        Ok(self.status())
+        let mut status = self.status();
+        status["dropped"] = json!(dropped);
+        Ok(status)
     }
 
-    fn disk(&self) -> MutexGuard<'_, ()> {
+    fn disk(&self) -> MutexGuard<'_, Store> {
         self.disk
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn remove_cache(&self) -> Result<()> {
-        let _disk = self.disk();
-        let done = cache::remove(&self.dir);
-        self.copy_remains.store(done.is_err(), Ordering::Relaxed);
-        done
+    /// `status` says when something is left.
+    fn remove_cache(&self) {
+        let failed = self.disk().remove().is_err();
+        self.copy_remains.store(failed, Ordering::Relaxed);
+        self.copy_failed.store(false, Ordering::Relaxed);
     }
 
-    fn write_cache(&self) -> Result<()> {
-        let _disk = self.disk();
-        let (account, key, server, version, data) = {
+    /// The vault is what the server confirmed, with or without a copy of it: `status` says when it could
+    /// not be written, for example in a home that is read-only.
+    fn write_cache(&self) {
+        let store = self.disk();
+        let (account, key, key_id, server, version, data) = {
             let st = self.state();
             match (&st.cache_key, &st.data) {
                 // What comes in for an ended session is fetched again by the next sign-in.
                 (Some(k), Some(d)) if st.persist && !st.demo && !st.ended => (
                     st.account,
                     k.clone(),
+                    st.key_id.clone(),
                     st.server.clone(),
                     st.cache_version + 1,
                     d.clone(),
                 ),
-                _ => return Ok(()),
+                _ => return,
             }
         };
         let label = cache::Label {
+            key_id: &key_id,
             server: &server,
             user_id: &data.user_id,
             version,
         };
-        cache::save(&self.dir, &key, label, &data)?;
+        let saved = store.save(&key, label, &data);
+        self.copy_failed.store(saved.is_err(), Ordering::Relaxed);
+        if saved.is_err() {
+            return;
+        }
         let open = {
             let mut st = self.state();
             if st.account == account {
                 st.cache_version = version;
+                // Its copy is gone now, and `take_session` lets the keyring forget its key.
+                st.old = None;
             }
             st.account == account && !st.ended && !st.unconfirmed
         };
         // `close_offline` waits for `disk`, so a refusal that comes now takes it back again.
         if open {
             // Without it the next start asks the server first.
-            let _ = cache::allow_offline(&self.dir);
+            let _ = store.allow_offline();
         }
-        Ok(())
     }
 
     /// Locks, takes back the permission to open the copy offline, and only then makes `mark` visible.
@@ -546,10 +687,10 @@ impl Engine {
             }
             self.close(&mut st);
         }
-        let _disk = self.disk();
+        let store = self.disk();
         // When this fails the keyring is the second way to remember it. A disk that cannot be written
         // does not give the permission at the next start either.
-        let _ = cache::forbid_offline(&self.dir);
+        let _ = store.forbid_offline();
         let mut st = self.state();
         if st.account == account {
             self.close(&mut st);
@@ -624,31 +765,33 @@ impl Engine {
         session.user_id = data.user_id.clone();
         let client = unlock_client(&data, password).await?;
         let open = self.decrypt(epoch, client, &data).await?;
-        let other = {
-            let mut slot = self.session.lock().await;
-            let mut st = self.state();
-            if st.epoch != epoch || (st.data.is_some() && !st.ended) {
-                return Err(Error::Superseded);
-            }
-            let other = (st.data.as_ref())
-                .is_some_and(|old| old.user_id != data.user_id || st.server != server);
-            // A new account number, so that nothing still running for the old session counts.
-            *st = State {
-                epoch,
-                account: st.account + 1,
-                server,
-                cache_key: Some(session.cache_key.clone()),
-                data: Some(data),
-                open: Some(open),
-                ..State::default()
-            };
-            *slot = Some((st.account, session));
-            other
-        };
-        // The same account's copy is replaced once the keyring has the new key.
-        if other {
-            let _ = self.remove_cache();
+        let mut slot = self.session.lock().await;
+        let mut st = self.state();
+        if st.epoch != epoch || (st.data.is_some() && !st.ended) {
+            return Err(Error::Superseded);
         }
+        // The copy on the disk stays, with its key, until the new one is in its place. It is the last
+        // session's, or still that of the one before.
+        let old = match slot.take() {
+            Some((a, s)) if a == st.account && st.data.is_some() => match st.old.take() {
+                None if st.persist => Some(Box::new(st.entry(&s))),
+                old => old,
+            },
+            _ => None,
+        };
+        // A new account number, so that nothing still running for the old session counts.
+        *st = State {
+            epoch,
+            account: st.account + 1,
+            server,
+            cache_key: Some(session.cache_key.clone()),
+            key_id: session.key_id.clone(),
+            old,
+            data: Some(data),
+            open: Some(open),
+            ..State::default()
+        };
+        *slot = Some((st.account, session));
         Ok(())
     }
 
@@ -749,7 +892,7 @@ impl Engine {
             };
         }
         // The account is gone from here either way; `status` says when its file is not.
-        let _ = self.remove_cache();
+        self.remove_cache();
         if let Ok(mut slot) = self.session.try_lock() {
             let account = self.state().account;
             slot.take_if(|(a, _)| *a != account);
@@ -828,10 +971,17 @@ impl Engine {
     /// alone lifts `unconfirmed`. Without `force` an unchanged revision is enough for a confirmed copy.
     async fn sync_now(&self, account: u64, force: bool) -> Result<()> {
         let _turn = self.changes.lock().await;
+        self.sync_in_turn(account, force).await
+    }
+
+    /// The same for somebody who has the turn already.
+    async fn sync_in_turn(&self, account: u64, force: bool) -> Result<()> {
         let revision = self.revision(account).await?;
         let current = {
             let st = self.state();
-            !st.unconfirmed && st.data.as_ref().is_some_and(|d| d.revision == revision)
+            !st.unconfirmed
+                && !st.must_sync
+                && st.data.as_ref().is_some_and(|d| d.revision == revision)
         };
         if !force && current {
             return Ok(());
@@ -859,6 +1009,7 @@ impl Engine {
                 st.data = Some(data.clone());
                 st.refused = None;
                 st.unconfirmed = false;
+                st.must_sync = false;
             }
             (found, closed, st.epoch, self.keys(&st))
         };
@@ -883,11 +1034,13 @@ impl Engine {
                 st.open = Some(new);
             }
         }
-        // Only then: the caller may be an unlock with a `Hold` of its own.
+        // Before the wait, which a caller that a lock stops does not come back from.
+        self.write_cache();
+        // Only now: the caller may be an unlock with a `Hold` of its own.
         if closed {
             self.idle().await;
         }
-        self.write_cache()
+        Ok(())
     }
 
     fn list(&self, p: &Value) -> Result<Value> {
@@ -1069,7 +1222,7 @@ impl Engine {
             }
         }
         drop(keys);
-        self.write_cache()?;
+        self.write_cache();
         Ok(id.to_string())
     }
 
@@ -1079,8 +1232,8 @@ impl Engine {
         )?)
     }
 
-    /// Refuses a folder or collection the server would turn down, before anything is sent. A changed
-    /// shared item takes two requests, so a late refusal would leave it half saved.
+    /// Refuses a folder or collection the server would turn down, before anything is sent. A shared item
+    /// that also moves takes two requests, and a late refusal would leave it half done.
     fn check_places(
         &self,
         view: &CipherView,
@@ -1118,8 +1271,30 @@ impl Engine {
         let account = at.account;
         // Declared in this order, the form is gone before a lock is told so.
         let hold = self.still(at)?;
-        let p = given;
-        let _turn = self.turn(at.epoch).await?;
+        let mut p = given;
+        let _turn = self.turn(at).await?;
+        let draft = p.pointer("/form/draft").and_then(Value::as_str);
+        let draft = draft.unwrap_or_default().to_owned();
+        let sent = self.sent_before(at, &draft).await?;
+        if !sent.is_empty() {
+            let arrived = {
+                let st = self.state();
+                let o = st.open.as_ref().ok_or(Error::Superseded)?;
+                let all = st.data.iter().flat_map(|d| &d.ciphers);
+                let id = all
+                    .filter(|c| sent.iter().any(|n| has_name(c, n)))
+                    .find_map(|c| c.id);
+                o.views
+                    .iter()
+                    .find(|v| id.is_some() && v.id == id)
+                    .map(|v| (id.map(|i| i.to_string()), item::base(v)))
+            };
+            // One of them did arrive, so this is a change to that item.
+            if let Some((id, base)) = arrived {
+                p["form"]["id"] = json!(id);
+                p["form"]["base"] = json!(base);
+            }
+        }
         let keys = self.still(at)?.ok_or(Error::Superseded)?;
         let client = &keys.client;
         let form = p.get("form").ok_or(Error::Invalid("form"))?;
@@ -1213,37 +1388,106 @@ impl Engine {
         drop(p);
         drop((keys, hold));
         let body = Self::body(ctx)?;
-        let mut saved = if !id.is_empty() {
-            self.api(account, Method::PUT, &format!("ciphers/{id}"), Some(&body))
-                .await?
-        } else if shared {
-            let body = json!({ "cipher": body, "collectionIds": collections });
-            self.api(account, Method::POST, "ciphers/create", Some(&body))
-                .await?
-        } else {
-            self.api(account, Method::POST, "ciphers", Some(&body))
-                .await?
-        };
-        if moved && !id.is_empty() {
-            let r = self
-                .api(
-                    account,
-                    Method::PUT,
-                    &format!("ciphers/{id}/collections_v2"),
-                    Some(&json!({ "collectionIds": collections })),
-                )
-                .await?;
-            if let Some(c) = r.get("cipher").filter(|c| c.is_object()) {
-                saved = c.clone();
+        let name = s(&body, "name").to_owned();
+        let mine = |d: &VaultData| d.ciphers.iter().find(|c| has_name(c, &name)).cloned();
+        if !id.is_empty() {
+            let call = (Method::PUT, &*format!("ciphers/{id}"));
+            let saved = self
+                .send(account, call, Some(&body), data::parse_cipher, mine)
+                .await;
+            let unsure = matches!(saved, Err(Error::Unsure));
+            self.note_draft(account, &draft, unsure.then_some(&name));
+            let saved = saved?;
+            if moved {
+                return self
+                    .move_item(at, saved, old_collections, collections)
+                    .await;
             }
+            return Ok(json!({ "id": self.store(at, saved).await? }));
         }
-        Ok(json!({ "id": self.store(at, data::parse_cipher(saved)?).await? }))
+        // One request, with the collections in it.
+        let (path, body) = if shared {
+            let body = json!({ "cipher": body, "collectionIds": collections });
+            ("ciphers/create", body)
+        } else {
+            ("ciphers", body)
+        };
+        let made = self
+            .send(
+                account,
+                (Method::POST, path),
+                Some(&body),
+                data::parse_cipher,
+                mine,
+            )
+            .await;
+        let unsure = matches!(made, Err(Error::Unsure));
+        self.note_draft(account, &draft, unsure.then_some(&name));
+        Ok(json!({ "id": self.store(at, made?).await? }))
+    }
+
+    /// The second request for a shared item, after `saved` came back from the first. No server does both
+    /// in one. From here on every error says that the item was saved.
+    async fn move_item(
+        &self,
+        at: At,
+        saved: Cipher,
+        old: HashSet<String>,
+        collections: Vec<String>,
+    ) -> Result<Value> {
+        let id = saved.id.ok_or(Error::NotAVault)?.to_string();
+        let set = |c: &Cipher| -> HashSet<String> {
+            c.collection_ids.iter().map(ToString::to_string).collect()
+        };
+        // What was saved so far counts, whatever happens next.
+        self.store(at, saved).await?;
+        let body = json!({ "collectionIds": collections });
+        let wanted: HashSet<String> = collections.into_iter().collect();
+        let answer = self
+            .api(
+                at.account,
+                Method::PUT,
+                &format!("ciphers/{id}/collections_v2"),
+                Some(&body),
+            )
+            .await;
+        let refused = match answer {
+            Err(Error::Superseded) => return Err(Error::Superseded),
+            Ok(v) => {
+                let item = v.get("cipher").filter(|c| c.is_object()).cloned();
+                match item.map(data::parse_cipher) {
+                    Some(Ok(c)) if set(&c) == wanted => {
+                        return Ok(json!({ "id": self.store(at, c).await? }));
+                    }
+                    _ => None,
+                }
+            }
+            Err(e) => Some(e),
+        };
+        // Some servers change one collection after the other and can stop on the way. So look.
+        let looked = self
+            .look(at.account, |d| {
+                Some(d.ciphers.iter().find(|c| has_id(c, &id)).map(set))
+            })
+            .await;
+        match looked {
+            Err(Error::Superseded) => Err(Error::Superseded),
+            // It went where this account cannot see it.
+            Ok(None) => Ok(json!({ "id": null, "gone": true })),
+            Ok(Some(now)) if now == wanted => Ok(json!({ "id": id })),
+            Ok(Some(now)) if now == old => Err(Error::CollectionsNotChanged),
+            // Neither of the two reached the server, or it did not know the session.
+            Err(_) if matches!(refused, Some(Error::Offline | Error::SessionEnded)) => {
+                Err(Error::CollectionsNotChanged)
+            }
+            _ => Err(Error::CollectionsUnsure),
+        }
     }
 
     /// Favourite and folder are personal, so read-only shared items can change them too.
     async fn set_favorite(&self, p: &Value) -> Result<Value> {
         let (at, demo) = self.begin(p)?;
-        let _turn = self.turn(at.epoch).await?;
+        let _turn = self.turn(at).await?;
         let id = s(p, "id").to_owned();
         let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
         let mut cipher = self.unchanged(p)?;
@@ -1251,10 +1495,16 @@ impl Engine {
             let body =
                 json!({ "folderId": cipher.folder_id.map(|f| f.to_string()), "favorite": on });
             let path = format!("ciphers/{id}/partial");
-            let saved = self
-                .api(at.account, Method::PUT, &path, Some(&body))
+            let mine = |c: &&Cipher| has_id(c, &id) && c.favorite == on;
+            cipher = self
+                .send(
+                    at.account,
+                    (Method::PUT, &path),
+                    Some(&body),
+                    data::parse_cipher,
+                    |d| d.ciphers.iter().find(mine).cloned(),
+                )
                 .await?;
-            cipher = data::parse_cipher(saved)?;
         }
         cipher.favorite = on;
         Ok(json!({ "id": self.store(at, cipher).await? }))
@@ -1282,7 +1532,7 @@ impl Engine {
     async fn remove(&self, p: &Value, action: &str) -> Result<Value> {
         let (at, demo) = self.begin(p)?;
         let account = at.account;
-        let _turn = self.turn(at.epoch).await?;
+        let _turn = self.turn(at).await?;
         let id = s(p, "id").to_owned();
         let mut cipher = self.unchanged(p)?;
         if !cipher.edit {
@@ -1295,11 +1545,25 @@ impl Engine {
                 "restore" => (Method::PUT, format!("{path}/restore")),
                 _ => (Method::DELETE, path),
             };
-            let answer = self.api(account, method, &path, None).await?;
+            let answer = self
+                .send(
+                    account,
+                    (method, &path),
+                    None,
+                    |v| Ok(data::parse_cipher(v).ok()),
+                    |d| {
+                        let now = d.ciphers.iter().find(|c| has_id(c, &id));
+                        let done = match action {
+                            "trash" => now.is_some_and(|c| c.deleted_date.is_some()),
+                            "restore" => now.is_some_and(|c| c.deleted_date.is_none()),
+                            _ => now.is_none(),
+                        };
+                        done.then(|| now.cloned())
+                    },
+                )
+                .await?;
             // With the item in it the date is the server's, so that the next save matches it.
-            if let Ok(c) = data::parse_cipher(answer) {
-                cipher = c;
-            }
+            cipher = answer.unwrap_or(cipher);
         }
         if action == "delete" {
             {
@@ -1316,10 +1580,11 @@ impl Engine {
                     o.views.retain(|v| !gone(v.id));
                 }
             }
-            self.write_cache()?;
+            self.write_cache();
             return Ok(Value::Null);
         }
-        cipher.deleted_date = (action == "trash").then(Utc::now);
+        cipher.deleted_date =
+            (action == "trash").then(|| cipher.deleted_date.unwrap_or_else(Utc::now));
         self.store(at, cipher).await?;
         Ok(Value::Null)
     }
@@ -1327,9 +1592,21 @@ impl Engine {
     async fn save_folder(&self, p: &Value) -> Result<Value> {
         let (at, demo) = self.begin(p)?;
         let account = at.account;
-        let _turn = self.turn(at.epoch).await?;
+        let _turn = self.turn(at).await?;
+        let (mut id, name) = (s(p, "id").to_owned(), s(p, "name").trim());
+        let draft = s(p, "draft");
+        let sent = self.sent_before(at, draft).await?;
+        if !sent.is_empty() {
+            let st = self.state();
+            let all = st.data.iter().flat_map(|d| &d.folders);
+            let arrived = all.filter(|f| sent.contains(&f.name.to_string()));
+            id = arrived
+                .filter_map(|f| f.id)
+                .map(|i| i.to_string())
+                .next()
+                .unwrap_or(id);
+        }
         let keys = self.still(at)?.ok_or(Error::Superseded)?;
-        let (id, name) = (s(p, "id"), s(p, "name").trim());
         if name.is_empty() {
             return Err(Error::Invalid("name"));
         }
@@ -1359,15 +1636,24 @@ impl Engine {
             .map_err(|_| Error::Internal("encryption"))?;
         drop(keys);
         if !demo {
-            let body = json!({ "name": folder.name.to_string() });
-            let saved = if id.is_empty() {
-                self.api(account, Method::POST, "folders", Some(&body))
-                    .await?
+            let sent = folder.name.to_string();
+            let body = json!({ "name": sent });
+            let path = format!("folders/{id}");
+            let call = if id.is_empty() {
+                (Method::POST, "folders")
             } else {
-                self.api(account, Method::PUT, &format!("folders/{id}"), Some(&body))
-                    .await?
+                (Method::PUT, &*path)
             };
-            folder = data::parse_folder(saved)?;
+            let mine = |d: &VaultData| {
+                let mut all = d.folders.iter();
+                all.find(|f| f.name.to_string() == sent).cloned()
+            };
+            let made = self
+                .send(account, call, Some(&body), data::parse_folder, mine)
+                .await;
+            let unsure = matches!(made, Err(Error::Unsure));
+            self.note_draft(account, draft, unsure.then_some(&sent));
+            folder = made?;
         }
         let keys = self.still(at)?;
         let view = match &keys {
@@ -1397,17 +1683,21 @@ impl Engine {
             }
         }
         drop(keys);
-        self.write_cache()?;
+        self.write_cache();
         Ok(json!({ "id": fid.map(|i| i.to_string()) }))
     }
 
     /// The folder's items stay and become "No folder", as on the server.
     async fn delete_folder(&self, p: &Value) -> Result<Value> {
         let id = s(p, "id");
-        let (At { account, epoch }, demo) = self.begin(p)?;
-        let _turn = self.turn(epoch).await?;
+        let (at, demo) = self.begin(p)?;
+        let account = at.account;
+        let _turn = self.turn(at).await?;
+        let hit = |f: Option<bitwarden_vault::FolderId>| f.is_some_and(|f| f.to_string() == id);
         if !demo {
-            self.api(account, Method::DELETE, &format!("folders/{id}"), None)
+            let gone = |d: &VaultData| (!d.folders.iter().any(|f| hit(f.id))).then_some(());
+            let path = format!("folders/{id}");
+            self.send(account, (Method::DELETE, &path), None, |_| Ok(()), gone)
                 .await?;
         }
         {
@@ -1415,7 +1705,6 @@ impl Engine {
             if st.account != account {
                 return Err(Error::Superseded);
             }
-            let hit = |f: Option<bitwarden_vault::FolderId>| f.is_some_and(|f| f.to_string() == id);
             if let Some(d) = st.data.as_mut() {
                 d.folders.retain(|f| !hit(f.id));
                 d.ciphers
@@ -1431,7 +1720,7 @@ impl Engine {
                     .for_each(|v| v.folder_id = None);
             }
         }
-        self.write_cache()?;
+        self.write_cache();
         Ok(Value::Null)
     }
 }

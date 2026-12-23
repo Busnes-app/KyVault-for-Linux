@@ -2175,6 +2175,7 @@ dependencies = [
  "bitwarden-collections",
  "bitwarden-core",
  "bitwarden-crypto",
+ "bitwarden-encoding",
  "bitwarden-generators",
  "bitwarden-vault",
  "chrono",
