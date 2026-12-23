@@ -5,3 +5,4 @@
 *.flatpak
 core.[0-9]*
 __pycache__/
+/packaging/flatpak/.*.yaml
