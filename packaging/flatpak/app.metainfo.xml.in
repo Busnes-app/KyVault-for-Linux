@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- A template: packaging/brand/brand.cmake fills in the brand. ctest BrandIdentity validates the result. -->
 <component type="desktop-application">
-  <id>com.kysecurity.vault</id>
+  <id>@KY_APP_ID@</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
 
   <name>@KY_BRAND_NAME@</name>
   <summary>Password vault for Linux desktops and phones</summary>
 
-  <developer id="com.kysecurity">
+  <developer id="@KY_DEVELOPER_ID@">
     <name>@KY_BRAND_OPERATOR@</name>
   </developer>
 
@@ -26,7 +26,7 @@
     </ul>
   </description>
 
-  <launchable type="desktop-id">com.kysecurity.vault.desktop</launchable>
+  <launchable type="desktop-id">@KY_APP_ID@.desktop</launchable>
 
   <categories>
     <category>Utility</category>

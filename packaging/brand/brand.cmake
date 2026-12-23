@@ -6,8 +6,10 @@
 #     git -C <ky-ui> show origin/main:src/$f > packaging/brand/$f; done
 #
 # The brand picks names, the default theme pair, the icon, the legal links and which sign-in screen is
-# built. The app ID, D-Bus name, binary, keyring service and data folder never change with it
-# (ctest BrandIdentity pins them).
+# built. It also picks the app: packaging/app-id.json is the one place for each app's ID and program name.
+# Everything the two apps must not share is made from it: package, desktop, icon and D-Bus names, keyring
+# service, settings, data, cache and licence folders. Both apps can be installed side by side.
+# An ID is permanent once its app is released. ctest BrandIdentity and IdentityTest pin the values.
 #
 # include()d by CMakeLists.txt. Also runs as a script, to write the metadata without a build:
 #   cmake -DKY_BRAND_OUT=<dir> [-DKY_BRAND=ky] -P packaging/brand/brand.cmake
@@ -28,9 +30,22 @@ elseif(KY_BRAND STREQUAL "ky")
 else()
   message(FATAL_ERROR "KY_BRAND must be krotri or ky, not '${KY_BRAND}'")
 endif()
+set(_ky_ids_file "${CMAKE_CURRENT_LIST_DIR}/../app-id.json")
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ky_file}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ky_file}" "${_ky_ids_file}")
 endif()
+
+file(READ "${_ky_ids_file}" _ky_ids)
+string(JSON KY_APP_ID GET "${_ky_ids}" ${KY_BRAND} id)
+string(JSON KY_EXECUTABLE GET "${_ky_ids}" ${KY_BRAND} executable)
+# com.krotri.vault: the developer com.krotri, the domain krotri.com and the short name vault. KDBusService
+# makes the bus name from the last two, and in a Flatpak it must be the app ID.
+if(NOT KY_APP_ID MATCHES "^([a-z][a-z0-9]*)\\.([a-z][a-z0-9]*)\\.([a-z][a-z0-9]*)$")
+  message(FATAL_ERROR "'${KY_APP_ID}' is not a three-part lower-case app ID")
+endif()
+set(KY_DEVELOPER_ID "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+set(KY_APP_DOMAIN "${CMAKE_MATCH_2}.${CMAKE_MATCH_1}")
+set(KY_APP_SHORT_NAME "${CMAKE_MATCH_3}")
 
 file(READ "${_ky_file}" _ky)
 string(JSON KY_BRAND_NAME GET "${_ky}" products kyvault name)
@@ -57,8 +72,8 @@ endif()
 
 set(_ky_flatpak "${CMAKE_CURRENT_LIST_DIR}/../flatpak")
 function(ky_brand_configure out)
-  foreach(f com.kysecurity.vault.desktop com.kysecurity.vault.metainfo.xml)
-    configure_file("${_ky_flatpak}/${f}.in" "${out}/${f}" @ONLY)
+  foreach(f desktop metainfo.xml service)
+    configure_file("${_ky_flatpak}/app.${f}.in" "${out}/${KY_APP_ID}.${f}" @ONLY)
   endforeach()
 endfunction()
 if(CMAKE_SCRIPT_MODE_FILE)

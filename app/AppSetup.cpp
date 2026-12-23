@@ -11,6 +11,24 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QSettings>
+#include <QStandardPaths>
+
+void setIdentity()
+{
+    QCoreApplication::setOrganizationName(QStringLiteral(KY_APP_ID)); // Qt's settings and cache folders
+    QCoreApplication::setOrganizationDomain(QStringLiteral(KY_APP_DOMAIN));
+    QCoreApplication::setApplicationName(QStringLiteral(KY_APP_SHORT_NAME));
+    QCoreApplication::setApplicationVersion(QStringLiteral(KYVAULT_VERSION));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral(KY_BRAND_NAME));
+    QGuiApplication::setDesktopFileName(QStringLiteral(KY_APP_ID));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+}
+
+QString dataFolder()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/" KY_APP_ID);
+}
 
 void loadFonts()
 {
@@ -30,12 +48,13 @@ void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& t
     KLocalization::setupLocalizedContext(&engine);
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     QQmlEngine::setObjectOwnership(vault.items(), QQmlEngine::CppOwnership);
-    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Vault", &vault);
-    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Theme", &theme);
-    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Notices", new Notices(&engine));
+    qmlRegisterSingletonInstance("App", 1, 0, "Vault", &vault);
+    qmlRegisterSingletonInstance("App", 1, 0, "Theme", &theme);
+    qmlRegisterSingletonInstance("App", 1, 0, "Notices", new Notices(&engine));
     engine.rootContext()->setContextProperty(
         QStringLiteral("brand"),
-        QVariantMap{{QStringLiteral("krotri"), bool(KY_BRAND_KROTRI)},
+        QVariantMap{{QStringLiteral("id"), QStringLiteral(KY_APP_ID)},
+                    {QStringLiteral("krotri"), bool(KY_BRAND_KROTRI)},
                     {QStringLiteral("name"), QStringLiteral(KY_BRAND_NAME)},
                     {QStringLiteral("operatorLine"), QStringLiteral(KY_BRAND_OPERATOR_LINE)},
                     {QStringLiteral("eula"), QStringLiteral(KY_BRAND_EULA_URL)},

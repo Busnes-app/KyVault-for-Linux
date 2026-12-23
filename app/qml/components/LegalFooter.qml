@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // EULA · Privacy Policy directly above the operator line (ky-ui legal footer).
 Column {

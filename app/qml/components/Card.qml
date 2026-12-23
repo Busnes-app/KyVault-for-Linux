@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.vault 1.0
+import App 1.0
 
 Rectangle {
     default property alias content: inner.data

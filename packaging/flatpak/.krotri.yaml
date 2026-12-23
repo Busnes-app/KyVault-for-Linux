@@ -1,13 +1,13 @@
-# Krotri Vault. packaging/flatpak/build.sh builds this, or the Ky brand with KY_BRAND=ky.
+# A template: scripts/manifest.py fills in the app, packaging/flatpak/build.sh builds the result.
 # Nothing here is tied to one processor type.
-app-id: com.kysecurity.vault
+app-id: com.krotri.vault
 runtime: org.kde.Platform
 runtime-version: "6.11"
 default-branch: stable
 sdk: org.kde.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: kyvault
+command: krotri-vault
 finish-args:
   - --socket=wayland
   - --socket=fallback-x11
@@ -49,7 +49,7 @@ modules:
         CARGO_BUILD_JOBS: "6"
     run-tests: true
     post-install:
-      - python3 ../scripts/licences.py --texts /app/share/licenses/com.kysecurity.vault/third-party/rust-crates.txt
+      - python3 ../scripts/licences.py --texts /app/share/licenses/com.krotri.vault/third-party/rust-crates.txt
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DKY_BRAND=krotri
@@ -60,6 +60,7 @@ modules:
       - {type: dir, path: ../../LICENSES, dest: LICENSES}
       - {type: dir, path: ../../packaging, dest: packaging}
       - {type: file, path: ../../scripts/licences.py, dest: scripts}
+      - {type: file, path: ../../scripts/manifest.py, dest: scripts}
       - {type: dir, path: ../../tests, dest: tests}
       - {type: file, path: ../../CMakeLists.txt}
       - {type: file, path: ../../LICENSE}

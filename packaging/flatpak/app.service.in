@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=@KY_APP_ID@
+Exec=@KY_EXECUTABLE@

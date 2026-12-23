@@ -1,0 +1,4 @@
+{
+  "ky": {"id": "com.kysecurity.vault", "executable": "kyvault"},
+  "krotri": {"id": "com.krotri.vault", "executable": "krotri-vault"}
+}

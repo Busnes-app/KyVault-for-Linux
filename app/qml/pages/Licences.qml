@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import com.kysecurity.vault 1.0
+import App 1.0
 import "../components"
 
 // The app's own licence and every notice its parts ask for. One text can be very long, so it is

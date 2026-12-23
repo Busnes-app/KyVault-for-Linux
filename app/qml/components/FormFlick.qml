@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // Scrolling page with a centred column. Keeps the focused field visible when it gains focus and
 // when the on-screen keyboard shrinks the window.

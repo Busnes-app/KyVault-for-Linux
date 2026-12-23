@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import com.kysecurity.vault 1.0
+import App 1.0
 
 ColumnLayout {
     id: root

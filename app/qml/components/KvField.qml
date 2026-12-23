@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // Labelled text field. `secret` adds a show/hide button.
 ColumnLayout {

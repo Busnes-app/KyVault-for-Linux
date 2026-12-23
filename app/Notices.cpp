@@ -1,5 +1,7 @@
 #include "Notices.h"
 
+#include "Brand.h"
+
 #include <KLocalizedString>
 #include <QFile>
 #include <QStandardPaths>
@@ -18,7 +20,7 @@ QVariantList Notices::list() const
         {QStringLiteral("ky-ui"), base + QStringLiteral("ky-ui-MIT.txt")},
     };
     const QString crates = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
-                                                  QStringLiteral("licenses/com.kysecurity.vault/third-party/rust-crates.txt"));
+                                                  QStringLiteral("licenses/" KY_APP_ID "/third-party/rust-crates.txt"));
     if (!crates.isEmpty())
         all.append({i18n("Rust standard library and crates"), crates});
     QVariantList out;

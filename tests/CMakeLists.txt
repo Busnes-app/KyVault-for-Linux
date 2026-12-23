@@ -13,6 +13,7 @@ function(kv_add name target)
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;LC_ALL=C.UTF-8;DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-home;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/test-home;XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-home/${name}")
 endfunction()
 kv_test(ThemeTest)
+kv_test(IdentityTest)
 kv_test(GuardTest)
 kv_test(ControllerTest)
 kv_test(UiTest editingWorks focusedFieldStaysVisible lockWipesTheScreen themesFollowTheBuild krotriAddressLocksTheForm
@@ -29,4 +30,4 @@ set_tests_properties(KeyringTest PROPERTIES SKIP_RETURN_CODE 77)
 kv_test(LiveTest) # needs KY_TEST_SERVER, see scripts/test-server.sh
 set_tests_properties(LiveTest PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME BrandIdentity COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/brand-check
-  -DVERSION=${PROJECT_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/BrandIdentity.cmake)
+  -DVERSION=${PROJECT_VERSION} -DBUILD=${CMAKE_BINARY_DIR} -DBRAND=${KY_BRAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/BrandIdentity.cmake)

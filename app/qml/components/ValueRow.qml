@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // One labelled value on the item page. A secret is fetched only when shown and dropped when hidden.
 RowLayout {

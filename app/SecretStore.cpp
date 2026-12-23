@@ -1,11 +1,13 @@
 #include "SecretStore.h"
 
+#include "Brand.h"
+
 #include <qt6keychain/keychain.h>
 
 namespace {
 
-// Identifiers: they never change with the brand.
-const QString kService = QStringLiteral("com.kysecurity.vault");
+// Each app has its own entry. ctest and scripts/test-keyring.sh pin both.
+const QString kService = QStringLiteral(KY_APP_ID);
 const QString kKey = QStringLiteral("session");
 
 SecretStore::Result resultOf(const QKeychain::Job* job)

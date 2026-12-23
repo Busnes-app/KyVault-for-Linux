@@ -1,5 +1,6 @@
 // Walks every screen at desktop, phone and rotated-phone sizes on demo data.
 // KY_SHOTS=<folder> also writes the pictures.
+#include "AppIds.h"
 #include "UiRig.h"
 
 #include <QClipboard>
@@ -68,7 +69,8 @@ private Q_SLOTS:
         for (const auto& [w, h] : {std::pair{360, 720}, {720, 360}}) {
             m_tag = u"%1x%2-light"_s.arg(w).arg(h);
             r.size(w, h);
-            QVERIFY(r.find(u"keyringRemains"_s));
+            QQuickItem* banner = r.find(u"keyringRemains"_s);
+            QVERIFY(banner && banner->property("text").toString().contains(thisApp.id));
             look(r, u"keyring-remains"_s);
         }
     }

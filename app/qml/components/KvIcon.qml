@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import com.kysecurity.vault 1.0
+import App 1.0
 
 Item {
     id: root

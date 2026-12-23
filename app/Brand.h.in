@@ -1,6 +1,10 @@
-// Generated from packaging/brand by packaging/brand/brand.cmake.
+// Generated from packaging/brand and packaging/app-id.json by packaging/brand/brand.cmake.
 #pragma once
 #define KY_BRAND_KROTRI @KY_BRAND_KROTRI@
+// The app's ID, and the two parts Qt and KDBusService want of it (krotri.com, vault).
+#define KY_APP_ID "@KY_APP_ID@"
+#define KY_APP_DOMAIN "@KY_APP_DOMAIN@"
+#define KY_APP_SHORT_NAME "@KY_APP_SHORT_NAME@"
 #define KY_BRAND_NAME "@KY_BRAND_NAME@"
 #define KY_BRAND_OPERATOR_LINE "@KY_BRAND_OPERATOR_LINE@"
 #define KY_BRAND_EULA_URL "@KY_BRAND_EULA_URL@"

@@ -10,7 +10,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
-#include <QStandardPaths>
+#include <QSettings>
 
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -23,20 +23,15 @@ int main(int argc, char** argv)
     setrlimit(RLIMIT_CORE, &none);
 
     QGuiApplication app(argc, argv);
-    // Identifiers: settings, data folder and D-Bus name. They never change with the brand.
-    app.setApplicationName(QStringLiteral("vault"));
-    app.setOrganizationDomain(QStringLiteral("kysecurity.com"));
-    app.setDesktopFileName(QStringLiteral("com.kysecurity.vault"));
-    app.setApplicationDisplayName(QStringLiteral(KY_BRAND_NAME));
-    app.setApplicationVersion(QStringLiteral(KYVAULT_VERSION));
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("com.kysecurity.vault")));
+    setIdentity();
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral(KY_APP_ID)));
     KLocalizedString::setApplicationDomain("kyvault");
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     KDBusService service(KDBusService::Unique);
 
     loadFonts();
-    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("com.kysecurity.vault"), QStringLiteral("vault"));
+    QSettings settings;
     Theme theme(KY_BRAND_KROTRI);
     theme.setPair(settings.value(QStringLiteral("theme")).toString());
     theme.setScheme(settings.value(QStringLiteral("scheme")).toString());
@@ -46,8 +41,7 @@ int main(int argc, char** argv)
     });
 
     KeyringStore keyring;
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/com.kysecurity.vault");
-    VaultController vault(data, &keyring, &settings);
+    VaultController vault(dataFolder(), &keyring, &settings);
     vault.lockWatcher()->connectSystem();
     app.installEventFilter(vault.lockWatcher());
 

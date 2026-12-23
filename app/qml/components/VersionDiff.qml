@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // Two versions of one item side by side. What only one side changed is chosen already; the user has
 // the last word on every line. Secrets stay hidden until asked for.

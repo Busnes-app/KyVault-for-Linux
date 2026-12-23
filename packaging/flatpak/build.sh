@@ -9,16 +9,12 @@ brand="${KY_BRAND:-krotri}"
 arch="$(uname -m)"
 out="$(realpath -m "${1:-build-flatpak/$brand-vault-$arch.flatpak}")"
 work="$PWD/build-flatpak"
-manifest=packaging/flatpak/com.kysecurity.vault.yaml
-case "$brand" in
-  krotri) ;;
-  ky) # flatpak-builder has no variables, so this brand builds from a changed copy beside the original.
-    copy=packaging/flatpak/.ky.yaml
-    trap 'rm -f "$copy"' EXIT
-    sed 's/-DKY_BRAND=krotri/-DKY_BRAND=ky/' "$manifest" >"$copy"
-    manifest="$copy" ;;
-  *) echo "KY_BRAND must be krotri or ky" >&2; exit 1 ;;
-esac
+[[ "$brand" == krotri || "$brand" == ky ]] || { echo "KY_BRAND must be krotri or ky" >&2; exit 1; }
+# Beside its template, because the sources in it are relative paths.
+manifest="packaging/flatpak/.$brand.yaml"
+trap 'rm -f "$manifest"' EXIT
+python3 scripts/manifest.py "$brand" >"$manifest"
+id="$(sed -n 's/^app-id: //p' "$manifest")"
 python3 scripts/cargo-sources.py --check
 builder=(flatpak-builder)
 if ! command -v flatpak-builder >/dev/null; then
@@ -30,5 +26,6 @@ fi
 mkdir -p "$(dirname "$out")" "$work"
 "${builder[@]}" --user --force-clean --disable-rofiles-fuse --jobs=6 --state-dir="$work/state" \
   --repo="$work/repo" "$work/$brand" "$manifest"
-flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "$out" com.kysecurity.vault stable
+flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "$out" "$id" stable
+python3 scripts/check-bundle.py "$brand" "$work/$brand" "$out" || { rm -f "$out"; exit 1; }
 sha256sum "$out"

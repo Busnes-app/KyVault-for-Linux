@@ -1,0 +1,67 @@
+# A template: scripts/manifest.py fills in the app, packaging/flatpak/build.sh builds the result.
+# Nothing here is tied to one processor type.
+app-id: @KY_APP_ID@
+runtime: org.kde.Platform
+runtime-version: "6.11"
+default-branch: stable
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: @KY_EXECUTABLE@
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --share=network
+  # The session and the offline copy's key live in the desktop keyring.
+  - --talk-name=org.freedesktop.secrets
+  # Lock before sleep and when the session locks.
+  - --system-talk-name=org.freedesktop.login1
+  - --talk-name=org.freedesktop.ScreenSaver
+  # No access to the user's files.
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /mkspecs
+
+modules:
+  - name: qtkeychain
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DBUILD_WITH_QT5=OFF
+      - -DBUILD_TEST_APPLICATION=OFF
+      - -DBUILD_TRANSLATIONS=OFF
+      - -DCMAKE_INSTALL_LIBDIR=lib
+    sources:
+      - type: archive
+        url: https://github.com/frankosterfeld/qtkeychain/archive/refs/tags/0.18.0.tar.gz
+        sha256: 837af59f2b950760a73eff81ccae817f7d3051183b447438dc610bb984a41691
+
+  - name: kyvault
+    buildsystem: cmake-ninja
+    builddir: true
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/kyvault/cargo
+        CARGO_BUILD_JOBS: "6"
+    run-tests: true
+    post-install:
+      - python3 ../scripts/licences.py --texts /app/share/licenses/@KY_APP_ID@/third-party/rust-crates.txt
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DKY_BRAND=@KY_BRAND@
+    sources:
+      # Named one by one, so build folders and stray files never enter the build.
+      - {type: dir, path: ../../app, dest: app}
+      - {type: dir, path: ../../core, dest: core, skip: [target]}
+      - {type: dir, path: ../../LICENSES, dest: LICENSES}
+      - {type: dir, path: ../../packaging, dest: packaging}
+      - {type: file, path: ../../scripts/licences.py, dest: scripts}
+      - {type: file, path: ../../scripts/manifest.py, dest: scripts}
+      - {type: dir, path: ../../tests, dest: tests}
+      - {type: file, path: ../../CMakeLists.txt}
+      - {type: file, path: ../../LICENSE}
+      - cargo-sources.json

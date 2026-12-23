@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import com.kysecurity.vault 1.0
+import App 1.0
 
 // `text` is the accessible name and the desktop tooltip; nothing depends on hovering.
 AbstractButton {
