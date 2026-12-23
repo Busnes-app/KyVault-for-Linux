@@ -39,6 +39,7 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
   runs `sync_now`, which compares stamp and keys before anything is decrypted. Keep it a permission, never a ban: a
   crash or a failed write must end in asking the server.
 - **Keyring writes** go through `KeyringQueue`, one at a time and only the newest. `persist` names the account it is for.
+  An entry the keyring did not delete is reported (`keyringRemains`), and the next start tries again.
 - **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings
   go through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing
   lists refuse the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is

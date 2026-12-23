@@ -14,7 +14,7 @@ Krotri Account sign-in is not available on Linux yet.
 - An item that asks for the master password shows nothing but its list row before it,
   and a search finds it only by that.
 - The offline copy belongs to one server, one account and one version. An older or foreign copy is not opened, and a copy
-  that cannot be deleted is reported. It is never read or deleted through a linked folder.
+  or a keyring entry that cannot be deleted is reported. The copy is never read or deleted through a linked folder.
 - Answers from a server have a size limit, and settings for the master password a lowest and a highest value.
 - A sync notices when the server ended the session and when the account's keys changed.
 - When the server ends a session, the vault locks and asks for a new sign-in, also after a restart, a crash or a keyring
