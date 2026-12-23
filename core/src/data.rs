@@ -58,27 +58,34 @@ pub struct VaultData {
 /// What this app derives a key with, checked before any work is done. The minimums are the official
 /// clients' limits at sign-in (`validateKdfConfigForPrelogin`), the maximums their largest setting
 /// (`PBKDF2KdfConfig` and `Argon2KdfConfig` in `libs/legacy-crypto/src/models/kdf-config.ts`).
-/// Below them a server could collect hashes that are cheap to guess; above them it could use up the
-/// computer's memory or time. Argon2 memory is in MiB.
+/// Below them a server could collect hashes that are cheap to guess, and the SDK derives nothing (some
+/// servers accept Argon2id from 15 MiB and one round); above them it could use up the computer's memory
+/// or time. Argon2 memory is in MiB.
 pub const PBKDF2_ITERATIONS: RangeInclusive<u32> = 5_000..=2_000_000;
 pub const ARGON2_ITERATIONS: RangeInclusive<u32> = 2..=10;
 pub const ARGON2_MEMORY: RangeInclusive<u32> = 16..=1_024;
 pub const ARGON2_PARALLELISM: RangeInclusive<u32> = 1..=16;
 
 fn within_limits(kdf: Kdf) -> Result<Kdf> {
-    let ok = match &kdf {
-        Kdf::PBKDF2 { iterations } => PBKDF2_ITERATIONS.contains(&iterations.get()),
+    let all = match &kdf {
+        Kdf::PBKDF2 { iterations } => vec![(iterations.get(), PBKDF2_ITERATIONS)],
         Kdf::Argon2id {
             iterations,
             memory,
             parallelism,
-        } => {
-            ARGON2_ITERATIONS.contains(&iterations.get())
-                && ARGON2_MEMORY.contains(&memory.get())
-                && ARGON2_PARALLELISM.contains(&parallelism.get())
-        }
+        } => vec![
+            (iterations.get(), ARGON2_ITERATIONS),
+            (memory.get(), ARGON2_MEMORY),
+            (parallelism.get(), ARGON2_PARALLELISM),
+        ],
     };
-    if ok { Ok(kdf) } else { Err(Error::Kdf) }
+    if all.iter().any(|(n, limits)| n > limits.end()) {
+        return Err(Error::Kdf);
+    }
+    if all.iter().any(|(n, limits)| n < limits.start()) {
+        return Err(Error::KdfTooLow);
+    }
+    Ok(kdf)
 }
 
 /// The only way settings from a server get in, at sign-in and at every sync.
@@ -90,10 +97,8 @@ pub fn parse_kdf(v: &Value) -> Result<Kdf> {
             .iter()
             .find_map(|n| v.get(n).and_then(Value::as_u64))
             .ok_or_else(bad)?;
-        u32::try_from(n)
-            .ok()
-            .and_then(NonZeroU32::new)
-            .ok_or(Error::Kdf)
+        let n = u32::try_from(n).map_err(|_| Error::Kdf)?;
+        NonZeroU32::new(n).ok_or(Error::KdfTooLow)
     };
     let kind = ["kdfType", "kdf", "KdfType"]
         .iter()

@@ -68,7 +68,8 @@ Item {
             bottomPadding: 8
             Banner { text: Vault.demo ? i18n("Demo with sample data. Nothing is saved.") : "" }
             Banner { text: Vault.offline ? i18n("Offline. Showing the copy from %1.", Vault.syncedAt.toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""; kind: "warning" }
-            Banner { text: Vault.memoryOnly ? i18n("No desktop keyring was found, so you will need to sign in again after closing the app.") : ""; kind: "warning" }
+            Banner { text: Vault.memoryOnly ? i18n("The desktop keyring is missing or does not answer, so you will need to sign in again after closing the app.") : ""; kind: "warning" }
+            Banner { objectName: "copyFailed"; text: Vault.copyFailed ? i18n("Your vault could not be stored for offline use. The disk may be full or read-only.") : ""; kind: "warning" }
             Banner { text: Vault.unreadable > 0 ? i18np("%1 item cannot be read by this version.", "%1 items cannot be read by this version.", Vault.unreadable) : ""; kind: "warning" }
             Banner { objectName: "unreadablePlaces"; text: Vault.unreadablePlaces > 0 ? i18np("%1 folder, collection or organisation cannot be read by this version.", "%1 folders, collections or organisations cannot be read by this version.", Vault.unreadablePlaces) : ""; kind: "warning" }
         }

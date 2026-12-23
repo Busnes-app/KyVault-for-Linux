@@ -3,8 +3,14 @@ use serde_json::{Value, json};
 /// Stable codes the UI translates. Nothing a server wrote is ever part of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// No usable connection; the cached vault keeps working.
+    /// No usable connection; the cached vault keeps working. A change was not sent.
     Offline,
+    /// A change was sent and not confirmed. It may have been made, now or later.
+    Unsure,
+    /// The item was saved. Its collections are as they were.
+    CollectionsNotChanged,
+    /// The item was saved. Which collections it is in now is not known, or only some of them changed.
+    CollectionsUnsure,
     /// The server's certificate or TLS version was refused.
     Tls,
     /// The address is not an allowed server address.
@@ -28,8 +34,12 @@ pub enum Error {
     Superseded,
     /// The item changed or left since the form was opened. Nothing was sent.
     Conflict,
-    /// The server's settings for the master password are outside the limits, or contradict themselves.
+    /// The server's settings for the master password are above the limits, or contradict themselves.
     Kdf,
+    /// They are below what the SDK derives a key with.
+    KdfTooLow,
+    /// The server serves this account to newer apps only.
+    AppTooOld,
     /// The answer was larger than any this app needs.
     TooLarge,
     /// The server says in so many words that this account no longer exists.
@@ -45,15 +55,30 @@ pub enum Error {
     Server(u16),
     /// The offline copy could not be reached just now. It stays.
     Unavailable(&'static str),
+    /// Another process of this app has the data folder.
+    InUse,
+    /// The data folder cannot be used safely: why, and which folder on the way to it.
+    Folder {
+        why: &'static str,
+        path: String,
+    },
     Internal(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    pub fn folder(why: &'static str, path: &std::path::Path) -> Self {
+        let path = path.to_string_lossy().into_owned();
+        Error::Folder { why, path }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Error::Offline => "offline",
+            Error::Unsure => "unsure",
+            Error::CollectionsNotChanged => "collections_not_changed",
+            Error::CollectionsUnsure => "collections_unsure",
             Error::Tls => "tls",
             Error::BadAddress => "bad_address",
             Error::NotAVault => "not_a_vault",
@@ -69,6 +94,8 @@ impl Error {
             Error::Superseded => "superseded",
             Error::Conflict => "conflict",
             Error::Kdf => "kdf",
+            Error::KdfTooLow => "kdf_too_low",
+            Error::AppTooOld => "app_too_old",
             Error::TooLarge => "too_large",
             Error::AccountRemoved => "account_removed",
             Error::AccountDisabled => "account_disabled",
@@ -78,6 +105,8 @@ impl Error {
             Error::Invalid(_) => "invalid",
             Error::Server(_) => "server",
             Error::Unavailable(_) => "unavailable",
+            Error::InUse => "in_use",
+            Error::Folder { .. } => "folder",
             Error::Internal(_) => "internal",
         }
     }
@@ -86,6 +115,10 @@ impl Error {
         let mut v = json!({ "code": self.code() });
         match self {
             Error::TwoFactorRequired(p) => v["providers"] = json!(p),
+            Error::Folder { why, path } => {
+                v["message"] = json!(why);
+                v["path"] = json!(path);
+            }
             Error::Server(status) => v["message"] = json!(status.to_string()),
             Error::Invalid(m) | Error::Unavailable(m) | Error::Internal(m) => {
                 v["message"] = json!(m)

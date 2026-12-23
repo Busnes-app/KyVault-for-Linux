@@ -11,6 +11,12 @@ use crate::error::{Error, Result};
 
 /// Sent as the protocol's client version; servers hide newer item types from older versions.
 const PROTOCOL_VERSION: &str = "2026.11.0";
+/// This app's own name and version. No server decides anything by it.
+const USER_AGENT: &str = if cfg!(feature = "krotri") {
+    concat!("Krotri-Vault-Linux/", env!("CARGO_PKG_VERSION"))
+} else {
+    concat!("KyVault-Linux/", env!("CARGO_PKG_VERSION"))
+};
 /// "Linux desktop" in the protocol's device list.
 const DEVICE_TYPE: &str = "8";
 
@@ -39,6 +45,9 @@ pub struct Session {
     pub device_id: String,
     pub refresh_token: String,
     pub cache_key: String,
+    /// Names the key in the copy that it opens.
+    #[serde(default)]
+    pub key_id: String,
     /// Whose offline copy the key opens, and the version written last: an older file is refused.
     #[serde(default)]
     pub user_id: String,
@@ -52,6 +61,10 @@ pub struct Session {
     pub refused: Option<Refused>,
     #[serde(default)]
     pub two_factor_remember: Option<String>,
+    /// The session before this one. It is kept until this one's copy is on the disk: until then the copy
+    /// there is still that one's.
+    #[serde(default)]
+    pub old: Option<Box<Session>>,
     #[serde(skip)]
     pub access_token: Option<String>,
 }
@@ -120,7 +133,7 @@ impl Http {
             .https_only(!cfg!(feature = "loopback-test"))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
-            .user_agent(concat!("KyVault-Linux/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             .build()
             .map_err(|_| Error::Tls)?;
         Ok(Self(client))
@@ -131,6 +144,15 @@ impl Http {
         req: reqwest::RequestBuilder,
         limit: usize,
     ) -> Result<(StatusCode, Value)> {
+        self.exchange(req, limit).await.map_err(|(e, _)| e)
+    }
+
+    /// An error comes with whether the server may have received the request.
+    async fn exchange(
+        &self,
+        req: reqwest::RequestBuilder,
+        limit: usize,
+    ) -> std::result::Result<(StatusCode, Value), (Error, bool)> {
         let mut resp = req
             .header("Device-Type", DEVICE_TYPE)
             .header("Bitwarden-Client-Name", "desktop")
@@ -138,19 +160,19 @@ impl Http {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| map_transport(&e))?;
+            .map_err(|e| (map_transport(&e), !e.is_connect()))?;
         let status = resp.status();
         if status.is_redirection() {
-            return Err(Error::NotAVault);
+            return Err((Error::NotAVault, false));
         }
         // Counted while it arrives: the length a server announces is only a claim.
         let mut bytes = Vec::new();
         if resp.content_length().is_some_and(|n| n > limit as u64) {
-            return Err(Error::TooLarge);
+            return Err((Error::TooLarge, true));
         }
-        while let Some(part) = resp.chunk().await.map_err(|_| Error::Offline)? {
+        while let Some(part) = resp.chunk().await.map_err(|_| (Error::Offline, true))? {
             if bytes.len() + part.len() > limit {
-                return Err(Error::TooLarge);
+                return Err((Error::TooLarge, true));
             }
             bytes.extend_from_slice(&part);
         }
@@ -233,11 +255,13 @@ impl Http {
             refresh_token: text("refresh_token").ok_or(Error::NotAVault)?,
             access_token: Some(text("access_token").ok_or(Error::NotAVault)?),
             cache_key: crate::cache::new_key(),
+            key_id: uuid::Uuid::new_v4().to_string(),
             user_id: String::new(),
             cache_version: 0,
             ended: false,
             refused: None,
             two_factor_remember: text("TwoFactorToken"),
+            old: None,
         })
     }
 
@@ -274,8 +298,8 @@ impl Http {
         let (status, body) = self
             .send(self.0.post(url).form(&form), ANSWER_LIMIT)
             .await?;
-        if known_error(status, &body) == Some(Error::AccountDisabled) {
-            return Err(Error::AccountDisabled);
+        if let Some(e @ (Error::AccountDisabled | Error::AppTooOld)) = known_error(status, &body) {
+            return Err(e);
         }
         if status == StatusCode::UNAUTHORIZED
             || (status == StatusCode::BAD_REQUEST
@@ -294,7 +318,9 @@ impl Http {
         Ok(())
     }
 
-    /// Authenticated call; refreshes once on 401.
+    /// Authenticated call; refreshes once on 401. KyVault's server checks the token before it looks at the
+    /// rest of a request, so after a 401 nothing was done and it can be sent again. A change that was sent
+    /// and neither confirmed nor refused is `Unsure`.
     pub async fn api(
         &self,
         s: &mut Session,
@@ -317,11 +343,19 @@ impl Http {
             } else {
                 ANSWER_LIMIT
             };
-            let (status, value) = self.send(req, limit).await?;
+            let changes = method != Method::GET;
+            let (status, value) = match self.exchange(req, limit).await {
+                Err((_, true)) if changes => return Err(Error::Unsure),
+                answer => answer.map_err(|(e, _)| e)?,
+            };
             match status {
                 StatusCode::UNAUTHORIZED if attempt == 0 => self.refresh(s).await?,
                 StatusCode::UNAUTHORIZED => return Err(Error::SessionEnded),
                 _ if status.is_success() => return Ok(value),
+                // An error in the server or on the way to it can come after the change was made.
+                s if changes && (s.is_server_error() || s == StatusCode::REQUEST_TIMEOUT) => {
+                    return Err(Error::Unsure);
+                }
                 _ => return Err(plain_error(status, &value)),
             }
         }
@@ -349,6 +383,10 @@ fn map_transport(e: &reqwest::Error) -> Error {
 fn known_error(status: StatusCode, body: &Value) -> Option<Error> {
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Some(Error::TooManyRequests);
+    }
+    let id = body.get("error").and_then(Value::as_str);
+    if let Some("invalid_client_version" | "version_header_missing") = id {
+        return Some(Error::AppTooOld);
     }
     let text = server_text(body)?.to_lowercase();
     [

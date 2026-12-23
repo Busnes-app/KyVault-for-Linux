@@ -16,7 +16,10 @@ Item {
     readonly property bool comparing: diff.theirs !== null
     property bool gone: false // deleted elsewhere: what was typed can only become a new item
     signal closed()
-    signal saved(string id)
+    // An empty `id`: this account cannot see the item any more. `notice` is about what did not work.
+    signal saved(string id, string notice)
+    // Names this form, so that sending it again after a lost answer changes the item instead of making two.
+    readonly property string draft: Date.now().toString(36) + Math.random().toString(36).slice(2)
 
     readonly property bool isNew: itemId === ""
     readonly property var names: ({ login: i18n("Login"), card: i18n("Card"), identity: i18n("Identity"), note: i18n("Secure note") })
@@ -104,7 +107,9 @@ Item {
         Vault.run("save", { form: collect() }, r => {
             busy = false
             if (r.ok)
-                saved(r.value.id)
+                saved(r.value.id || "", "")
+            else if (r.code.startsWith("collections_"))
+                saved(itemId, r.text)
             else if (r.code === "conflict")
                 compare()
             else if (r.code === "reprompt")
@@ -132,7 +137,7 @@ Item {
         })
     }
     function collect() {
-        const out = { id: gone ? "" : itemId, base: gone ? "" : f.base || "", type: type, name: name.text, notes: notes.text, favorite: f.favorite, reprompt: f.reprompt, folderId: f.folderId || "", organizationId: f.organizationId || "", collectionIds: f.collectionIds || [], fields: [] }
+        const out = { id: gone ? "" : itemId, draft: draft, base: gone ? "" : f.base || "", type: type, name: name.text, notes: notes.text, favorite: f.favorite, reprompt: f.reprompt, folderId: f.folderId || "", organizationId: f.organizationId || "", collectionIds: f.collectionIds || [], fields: [] }
         for (let i = 0; i < fields.count; ++i)
             out.fields.push({ name: fields.get(i).name, value: fields.get(i).value, type: fields.get(i).kind })
         if (type === "login") {

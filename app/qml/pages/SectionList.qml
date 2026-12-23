@@ -127,14 +127,15 @@ Flickable {
     KvDialog {
         id: folderDialog
         property string folderId
-        function edit(id, name) { folderId = id; open(); value = name }
+        property string draft // see ItemEditor
+        function edit(id, name) { folderId = id; draft = Date.now().toString(36) + Math.random().toString(36).slice(2); open(); value = name }
         title: folderId ? i18n("Edit folder") : i18n("New folder")
         ask: true
         label: i18n("Folder name")
         action: i18n("Save")
         onConfirmed: {
             busy = true
-            Vault.run("save_folder", { id: folderId, name: value }, r => { busy = false; if (r.ok) close(); else error = r.text })
+            Vault.run("save_folder", { id: folderId, draft: draft, name: value }, r => { busy = false; if (r.ok) close(); else error = r.text })
         }
         KvButton {
             visible: folderDialog.folderId !== ""

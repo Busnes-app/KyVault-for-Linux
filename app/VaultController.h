@@ -16,7 +16,8 @@
 class VaultController : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(QString phase READ phase NOTIFY statusChanged) // starting, signed_out, locked, unlocked
+    Q_PROPERTY(QString phase READ phase NOTIFY statusChanged) // blocked, starting, signed_out, locked, unlocked
+    Q_PROPERTY(QString blocked READ blocked NOTIFY statusChanged) // why this start may not go on
     Q_PROPERTY(bool demo READ demo NOTIFY statusChanged)
     Q_PROPERTY(QString email READ email NOTIFY statusChanged)
     Q_PROPERTY(QString server READ server NOTIFY statusChanged)
@@ -29,6 +30,8 @@ class VaultController : public QObject
     Q_PROPERTY(bool unconfirmed READ unconfirmed NOTIFY statusChanged) // locked, and the server is asked before the copy opens
     Q_PROPERTY(bool settling READ settling NOTIFY statusChanged) // locked, but work with keys has not ended yet
     Q_PROPERTY(QString remains READ remains NOTIFY statusChanged) // the folder with a copy that could not be deleted
+    Q_PROPERTY(bool dropped READ dropped NOTIFY statusChanged) // the copy could not be opened any more and was deleted
+    Q_PROPERTY(bool copyFailed READ copyFailed NOTIFY statusChanged) // the newest vault could not be stored for offline use
     Q_PROPERTY(bool keyringRemains READ keyringRemains NOTIFY statusChanged) // signed out, but the keyring kept its entry
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
     Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
@@ -42,7 +45,7 @@ class VaultController : public QObject
 public:
     VaultController(const QString& dataDir, SecretStore* store, QSettings* settings, QObject* parent = nullptr);
 
-    QString phase() const { return m_starting ? QStringLiteral("starting") : m_status.value(QLatin1String("phase")).toString(); }
+    QString phase() const { return m_core.refusal() ? QStringLiteral("blocked") : m_starting ? QStringLiteral("starting") : m_status.value(QLatin1String("phase")).toString(); }
     bool demo() const { return m_status.value(QLatin1String("demo")).toBool(); }
     QString email() const { return m_status.value(QLatin1String("email")).toString(); }
     QString server() const { return m_status.value(QLatin1String("server")).toString(); }
@@ -55,6 +58,9 @@ public:
     bool unconfirmed() const { return m_status.value(QLatin1String("unconfirmed")).toBool(); }
     bool settling() const { return m_status.value(QLatin1String("settling")).toBool(); }
     QString remains() const { return m_status.value(QLatin1String("copyRemains")).toBool() ? m_dataDir : QString(); }
+    QString blocked() const;
+    bool dropped() const { return m_dropped && phase() == QLatin1String("signed_out"); }
+    bool copyFailed() const { return m_status.value(QLatin1String("copyFailed")).toBool(); }
     bool keyringRemains() const { return m_keyring.stored() && !m_keyring.busy() && phase() == QLatin1String("signed_out"); }
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
     bool offline() const { return m_offline; }
@@ -69,8 +75,13 @@ public:
     QString lastEmail() const;
     LockWatcher* lockWatcher() { return &m_lock; }
 
-    // Reads the keyring; the sign-in or lock screen follows.
+    // Reads the keyring; the sign-in or lock screen follows. Reads nothing when `blocked`.
     void start();
+    // The app is open elsewhere: gives the data folder back and says so.
+    void giveUp();
+    // What the app says about a refusal.
+    QString errorText(const CoreClient::Reply& r) const;
+    void setKeyringDeadline(std::chrono::milliseconds time) { m_keyring.setDeadline(time); }
     Q_INVOKABLE void continueWithoutKeyring();
 
     // Slow commands. The callback gets {ok, value, code, text, providers}.
@@ -96,12 +107,12 @@ Q_SIGNALS:
 
 private:
     QVariantMap toMap(const CoreClient::Reply& r) const;
-    QString errorText(const CoreClient::Reply& r) const;
     void refresh();
     void forget(bool signedOut);
     void signOut(const QJSValue& callback);
     void reply(const QJSValue& callback, const QVariantMap& map);
     void storeSession();
+    void keep(const CoreClient::Session& session);
     void finishStart();
     void dropCopy();
     void removeSession();
@@ -122,6 +133,8 @@ private:
     int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown
     bool m_starting = true;
     bool m_memoryOnly = false;
+    std::optional<CoreClient::Session> m_unsaved; // while it is; the keyring may still answer
+    bool m_dropped = false;
     bool m_offline = false;
     bool m_syncing = false;
 };

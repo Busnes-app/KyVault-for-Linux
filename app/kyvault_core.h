@@ -3,7 +3,9 @@
 #pragma once
 extern "C" {
 struct KvCore;
-KvCore* kv_new(const char* dataDir);
+// Has the data folder for itself until kv_destroy or the end of the process. NULL when it may not use it:
+// `why` is then {"error":{…}}, and nothing in the folder was read.
+KvCore* kv_new(const char* dataDir, char** why);
 char* kv_call(const KvCore* core, const char* method, char* params);
 char* kv_take_session(const KvCore* core);
 void kv_free_string(char* s);

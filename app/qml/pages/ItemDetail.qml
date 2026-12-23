@@ -6,6 +6,7 @@ import "../components"
 Item {
     id: root
     property string itemId
+    property string notice
     property bool showBack: false
     property var d: null
     // An item that asks for the master password first has only what the list shows, see item::detail.
@@ -74,6 +75,7 @@ Item {
             maxWidth: 640
             margin: 16
 
+            Banner { objectName: "notice"; text: root.notice; kind: "warning" }
             KvText { width: parent.width; text: root.d ? root.d.name : ""; color: Theme.inkStrong; font.pixelSize: 24; font.weight: Font.DemiBold; wrapMode: Text.Wrap; Accessible.role: Accessible.Heading }
 
             Card {

@@ -28,7 +28,7 @@ class LiveTest : public QObject
     static void endedSession(const UiRig& r)
     {
         const QString file = u"data/vault.cache"_s, permission = u"data/vault.offline"_s;
-        for (const QString& then : {u"sign in"_s, u"leave"_s, u"no keyring"_s}) {
+        for (const QString& then : {u"sign in"_s, u"leave"_s, u"no keyring"_s, u"late keyring"_s}) {
             UiRig e;
             QDir(e.dir.path()).mkpath(u"data"_s);
             for (const QString& f : {file, permission})
@@ -43,6 +43,9 @@ class LiveTest : public QObject
             QTRY_VERIFY(e.find(u"unlock"_s));
             QVERIFY(!e.vault.ended() && !e.vault.unconfirmed());
             e.store.available = then != u"no keyring"_s;
+            e.store.hold = then == u"late keyring"_s;
+            if (e.store.hold)
+                e.vault.setKeyringDeadline(std::chrono::milliseconds(200));
             QVERIFY(e.type(u"unlockPassword"_s, u"correct horse battery staple"_s));
             QVERIFY(e.click(e.find(u"unlock"_s))); // opens offline, then asks the server
             QTRY_VERIFY_WITH_TIMEOUT(e.find(u"ended"_s), 30000);
@@ -52,6 +55,7 @@ class LiveTest : public QObject
                 // The keyring took nothing, so its entry still says "active". The disk knows better.
                 QVERIFY(!QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
                 e.store.available = true;
+                e.vault.giveUp();
                 VaultController again(e.dir.filePath(u"data"_s), &e.store, &e.settings);
                 again.start();
                 QTRY_COMPARE(again.phase(), u"locked"_s);
@@ -60,6 +64,23 @@ class LiveTest : public QObject
                 QTRY_VERIFY_WITH_TIMEOUT(again.ended(), 30000);
                 QCOMPARE(again.phase(), u"locked"_s);
                 QVERIFY(QFile::exists(e.dir.filePath(file)));
+                continue;
+            }
+            if (e.store.hold) {
+                // It has not answered by the time the person signed in again. Then it does, and takes the newest.
+                QTRY_VERIFY(e.vault.memoryOnly());
+                QVERIFY(e.type(u"password"_s, u"correct horse battery staple"_s));
+                QVERIFY(e.click(e.find(u"signIn"_s)));
+                QTRY_COMPARE_WITH_TIMEOUT(e.vault.phase(), u"unlocked"_s, 30000);
+                QCOMPARE(e.store.held.size(), 1u);
+                const auto late = e.store.held.front();
+                e.store.held.clear();
+                e.store.hold = false;
+                late();
+                QTRY_VERIFY(!e.vault.memoryOnly());
+                const QJsonObject now = QJsonDocument::fromJson(e.store.value).object();
+                QVERIFY(!now.value(u"ended"_s).toBool() && now.value(u"key_id"_s) != session.value(u"key_id"_s));
+                QTRY_VERIFY(QJsonDocument::fromJson(e.store.value).object().value(u"old"_s).isNull());
                 continue;
             }
             QVERIFY(QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
@@ -134,6 +155,7 @@ class LiveTest : public QObject
         r.store.finishNewestFirst();
         QVERIFY(r.store.value.contains("second@example.com") && !r.store.value.contains("ui@example.com"));
         QVERIFY(!r.vault.memoryOnly());
+        r.vault.giveUp();
         VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
         again.start();
         QTRY_COMPARE(again.phase(), u"locked"_s);
@@ -199,13 +221,37 @@ private Q_SLOTS:
             QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 30000);
         }
 
+        // A disk that takes nothing more: the vault goes on, and the app says so.
+        const QString data = r.dir.filePath(u"data"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.vault.syncing(), 15000); // the one after the unlock
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::ExeOwner));
+        r.vault.sync(true);
+        QTRY_VERIFY_WITH_TIMEOUT(r.vault.copyFailed(), 15000);
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QCOMPARE(r.vault.phase(), u"unlocked"_s);
+        for (const auto& [w, h] : {std::pair{360, 720}, {720, 360}}) {
+            r.size(w, h);
+            if (w < 640)
+                QVERIFY(r.click(r.find(u"nav-vault"_s)));
+            QVERIFY(r.find(u"copyFailed"_s));
+            r.theme.setScheme(u"light"_s);
+            look(r, u"copy-failed-%1x%2-light"_s.arg(w).arg(h));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!r.vault.syncing(), 15000);
+        r.vault.sync(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.vault.copyFailed(), 15000);
+
         // Closing and opening the app: locked, and the password opens the stored copy.
         QTRY_VERIFY(QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
         QVERIFY(!r.store.value.isEmpty());
         QVERIFY(!r.store.value.contains("correct horse"));
         // The keyring knows which copy is the newest, so that an older one is noticed.
         QVERIFY(QJsonDocument::fromJson(r.store.value).object().value(u"cache_version"_s).toInt() > 1);
-        VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        // The first app goes on, so this one gets the folder as it is now: two never share one.
+        QTemporaryDir copy;
+        for (const QString& name : {u"vault.cache"_s, u"vault.offline"_s})
+            QVERIFY(QFile::copy(data + u'/' + name, copy.filePath(name)));
+        VaultController again(copy.path(), &r.store, &r.settings);
         again.start();
         QTRY_COMPARE(again.phase(), u"locked"_s);
         again.run(u"unlock"_s, {{u"password"_s, u"correct horse battery staple"_s}});
@@ -223,11 +269,12 @@ private Q_SLOTS:
         again.run(u"sign_out"_s, {});
         QTRY_COMPARE(again.phase(), u"signed_out"_s);
         QVERIFY(r.store.value.isEmpty());
-        QVERIFY(!QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
+        QVERIFY(!QFile::exists(copy.filePath(u"vault.cache"_s)));
 
         // Another account on the same app: nothing of the first one is left.
         QCOMPARE(r.vault.phase(), u"unlocked"_s);
         r.vault.run(u"sign_out"_s, {});
+        QVERIFY(!QFile::exists(data + u"/vault.cache"_s));
         QTest::qWait(300);
         for (const QString& trace : {u"ui@example.com"_s, u"Over the wire"_s})
             QCOMPARE(r.holding(trace), QStringList());

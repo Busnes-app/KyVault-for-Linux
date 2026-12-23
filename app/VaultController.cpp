@@ -77,8 +77,42 @@ QString VaultController::lastEmail() const
     return m_settings->value(kEmailKey).toString();
 }
 
+void VaultController::giveUp()
+{
+    m_core.giveUp();
+    refresh();
+}
+
+QString VaultController::blocked() const
+{
+    const auto& no = m_core.refusal();
+    if (!no)
+        return {};
+    if (no->error == QLatin1String("in_use"))
+        return i18n("%1 is already open, perhaps in another session of yours. Go on there, or close it and start again.", QStringLiteral(KY_BRAND_NAME));
+    const QString path = no->detail.value(QLatin1String("path")).toString();
+    // For the terminal, whatever the folder is called.
+    const auto command = [&](const QString& text) { return text + QLatin1String(" '") + QString(path).replace(QLatin1Char('\''), QLatin1String("'\\''")) + QLatin1Char('\''); };
+    const QString& why = no->message;
+    if (why == QLatin1String("open_to_group"))
+        return i18n("Other people in a group may be able to change what is in this folder, and your vault is in it:\n%1\nThis command takes that permission from them. Then start again.\n%2", path, command(QStringLiteral("chmod g-w")));
+    if (why == QLatin1String("open_to_all"))
+        return i18n("Everybody on this computer can change what is in this folder, and your vault is in it:\n%1\nThis command takes that permission from them. Then start again.\n%2", path, command(QStringLiteral("chmod o-w")));
+    if (why == QLatin1String("not_yours"))
+        return i18n("This folder belongs to another user, so your vault is not safe in it:\n%1", path);
+    if (why == QLatin1String("link"))
+        return i18n("This is a link. The app keeps your vault only in a folder of its own:\n%1", path);
+    if (why == QLatin1String("no_locks"))
+        return i18n("Files cannot be locked on this disk. Two copies of the app could then change your vault at the same time:\n%1\nUse a home folder on another disk.", path);
+    if (why == QLatin1String("not_writable"))
+        return i18n("The app may not write to this folder:\n%1\nGive yourself that right, then start again.", path);
+    return i18n("This folder cannot be used for your vault:\n%1", path);
+}
+
 void VaultController::start()
 {
+    if (m_core.refusal())
+        return;
     m_store->read([this](SecretStore::Result result, const QByteArray& value) {
         if (!m_starting)
             return; // the user chose to continue without the keyring
@@ -105,18 +139,20 @@ void VaultController::start()
 void VaultController::continueWithoutKeyring()
 {
     m_memoryOnly = true;
+    m_store->giveUp(); // or signing out would wait behind it
     finishStart();
 }
 
 // The offline copy without its key is of no use. The core says in its status when it cannot delete it.
 void VaultController::dropCopy()
 {
-    m_core.callSync("persist", {{QStringLiteral("on"), false}});
+    m_dropped = m_core.callSync("persist", {{QStringLiteral("on"), false}}).value.toObject().value(QLatin1String("dropped")).toBool();
 }
 
 // When the keyring refuses, the entry is still there. The next start finds no copy for it and tries again.
 void VaultController::removeSession()
 {
+    m_unsaved.reset();
     m_keyring.remove([this](SecretStore::Result) { Q_EMIT statusChanged(); });
 }
 
@@ -132,6 +168,10 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
 {
     static const QHash<QString, KLocalizedString> texts = {
         {QStringLiteral("offline"), ki18n("The server cannot be reached. Check your connection.")},
+        {QStringLiteral("unsure"), ki18n("The server did not confirm this change. It may have been made or not. Look at it before you try again.")},
+        {QStringLiteral("collections_not_changed"), ki18n("The item was saved. Its collections were not changed.")},
+        {QStringLiteral("collections_unsure"), ki18n("The item was saved, but perhaps not all of its collections were changed. Check them.")},
+        {QStringLiteral("app_too_old"), ki18n("This version of the app is too old for your account. Update it.")},
         {QStringLiteral("tls"), ki18n("The server's certificate is not trusted, so nothing was sent.")},
         {QStringLiteral("bad_address"), ki18n("Enter an address that starts with https://")},
         {QStringLiteral("not_a_vault"), ki18n("That server did not answer like a vault server.")},
@@ -146,7 +186,8 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
         {QStringLiteral("reprompt"), ki18n("Enter your master password to see this item.")},
         {QStringLiteral("krotri_address"), ki18n("That address belongs to Krotri. Go back and use Krotri Account. Never type your Krotri password here.")},
         {QStringLiteral("conflict"), ki18n("This item changed in the meantime, so nothing was done. Look at it again first.")},
-        {QStringLiteral("kdf"), ki18n("The server asks for password settings this app does not accept, so nothing was sent.")},
+        {QStringLiteral("kdf"), ki18n("The server's settings for your master password do not fit together, or are higher than this app accepts.")},
+        {QStringLiteral("kdf_too_low"), ki18n("The server's settings for your master password are too low for this app. Raise them in the web vault: at least 5000 rounds of PBKDF2, or 2 rounds and 16 MiB of Argon2id.")},
         {QStringLiteral("too_large"), ki18n("The server's answer was too large.")},
         {QStringLiteral("account_removed"), ki18n("The server says that this account no longer exists.")},
         {QStringLiteral("account_disabled"), ki18n("The server says that this account is switched off. Ask the person who runs it.")},
@@ -208,6 +249,7 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
             m_settings->setValue(kServerKey, p.value(QLatin1String("server")).toString());
             m_settings->setValue(kEmailKey, p.value(QLatin1String("email")).toString().trimmed());
             m_offline = false;
+            m_dropped = false;
             Q_EMIT settingsChanged();
         }
         const QVariantMap map = toMap(r);
@@ -231,6 +273,10 @@ void VaultController::reply(const QJSValue& callback, const QVariantMap& map)
 void VaultController::signOut(const QJSValue& callback)
 {
     const CoreClient::Reply r = m_core.callSync("sign_out", {{QStringLiteral("wait"), false}});
+    if (m_core.refusal()) { // keyring entry and settings belong to the app that has the folder
+        reply(callback, toMap(r));
+        return;
+    }
     removeSession();
     m_settings->remove(kEmailKey);
     refresh();
@@ -257,12 +303,26 @@ void VaultController::storeSession()
         removeSession();
         return;
     }
-    if (m_memoryOnly)
+    keep(*session);
+}
+
+void VaultController::keep(const CoreClient::Session& session)
+{
+    if (m_core.refusal())
         return;
-    m_keyring.write(QJsonDocument(session->value).toJson(QJsonDocument::Compact), [this, account = session->account](SecretStore::Result result) {
+    if (m_memoryOnly) {
+        m_unsaved = session;
+        return;
+    }
+    m_keyring.write(QJsonDocument(session.value).toJson(QJsonDocument::Compact), [this, account = session.account](SecretStore::Result result) {
         m_memoryOnly = result != SecretStore::Result::Ok;
         if (m_memoryOnly) {
             refresh(); // no first copy without its key in the keyring; one from before stays
+            return;
+        }
+        // The keyring answered after all, and this is what changed since.
+        if (const auto newer = std::exchange(m_unsaved, std::nullopt)) {
+            keep(*newer);
             return;
         }
         m_core.call("persist", {{QStringLiteral("on"), true}, {QStringLiteral("account"), account}}, [this](const CoreClient::Reply&) {

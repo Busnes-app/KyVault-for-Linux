@@ -16,7 +16,7 @@ kv_test(ThemeTest)
 kv_test(GuardTest)
 kv_test(ControllerTest)
 kv_test(UiTest editingWorks focusedFieldStaysVisible lockWipesTheScreen themesFollowTheBuild krotriAddressLocksTheForm
-  anEntryTheKeyringKeepsIsNamed
+  anEntryTheKeyringKeepsIsNamed whatDidNotWorkIsSaid
   nothingOfAnAccountSurvives typedPasswordGoesWithALock anEditMeetsANewerVersion aDeleteQuestionDoesNotOutliveAChange
   aProtectedItemShowsNothingUntilThePasswordAndCanThenBeEdited)
 kv_add(UiTest-cache UiTest noScreenIsKeptForTheNextVersion)

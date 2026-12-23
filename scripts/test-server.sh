@@ -4,6 +4,7 @@
 # Build the binary from a KyVault server checkout: cargo build --locked --features sqlite
 #   ky      plain http on loopback; core and UI builds need the loopback test switch
 #   krotri  the build that ships: https with a throwaway authority that only this script's processes trust
+# KY_TEST_V2=1 insists on a server that has V2 accounts (1.38 or newer). Without it their test ends at once on an older one.
 # The server, its data and the authority are removed when the script ends. All push relays stay off.
 set -euo pipefail
 bin="${KYVAULT_SERVER_BIN:?set KYVAULT_SERVER_BIN to a KyVault server binary}"
@@ -40,6 +41,7 @@ fi
     WEB_VAULT_ENABLED=false SIGNUPS_ALLOWED=true I_REALLY_WANT_VOLATILE_STORAGE=true \
     PUSH_ENABLED=false PUSH_RELAY_URL= APNS_RELAY_URL= ICON_SERVICE=none DISABLE_ICON_DOWNLOAD=true \
     LOGIN_RATELIMIT_MAX_BURST=1000 LOGIN_RATELIMIT_SECONDS=1 \
+    UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
     ADMIN_TOKEN="$KY_TEST_ADMIN" ADMIN_RATELIMIT_MAX_BURST=1000 ADMIN_RATELIMIT_SECONDS=1 "$bin"
 ) >"$data/server.log" 2>&1 &
 server=$!
