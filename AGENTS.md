@@ -32,12 +32,18 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
 - **Offline copy.** `cache.rs` seals server, account and a version into it; the keyring holds the same three. Another
   server or account, or an older version, is refused. It opens no link and no file others could read. A failed deletion
   is reported (`copyRemains`). A new layout raises `FORMAT`; an old file then means signing in again.
-- **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings go
-  through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing lists refuse
-  the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is saved that way. A server's own text is never shown or logged: known refusals get a code in `net::known_error`.
-- **Sync.** Only the server's own revision number says what is new. An unlock checks that the vault it opened is still the
-  newest. A changed security stamp ends the session; other keys
-  lock the vault. A negative revision means the account is gone: lock, say so, erase nothing (owner decision).
+- **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings
+  go through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing
+  lists refuse the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is
+  saved that way. A server's own text is never shown or logged: known refusals get a code in `net::known_error`.
+- **Sync.** Only the server's own revision number says what is new. An unlock checks that the vault it opened is still
+  the newest. Other keys lock the vault.
+- **Only the user's own sign-out erases** (owner decision). When the server ends the session or the security stamp
+  changed, `Engine::end_session` locks and keeps the copy, and like the official apps nothing opens before a new
+  sign-in, also after a restart (`Session::ended`). The same account's new copy then replaces the old one; for another
+  account the old one is deleted at once. A keyring that refuses a write deletes nothing either. An account that is
+  gone (negative revision) or switched off locks in `Engine::account_refused`. That is the one place where a confirmed
+  answer plus a second route may erase later. Do not erase there yet.
 - **Edits.** A form or page carries `item::base`, the version it shows. `save`, `trash`, `restore_item`, `delete` and
   `set_favorite` are refused as a `conflict` when the item is not that version any more. The editor then shows both. One
   change at a time (`Engine::turn`), so a save never overtakes a sync.

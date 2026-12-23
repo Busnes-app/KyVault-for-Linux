@@ -11,7 +11,7 @@ Both sign in to a self-hosted server; neither can sign in to a hosted Krotri acc
 | Second step: authenticator app, email, YubiKey code, recovery code | Only the authenticator app is tested against a real server; for the others, what is asked for and sent |
 | Refusing Krotri addresses in the self-hosted form | Krotri build only |
 | Showing which server the account belongs to | Menu, Settings, lock screen |
-| Unlock with the master password | Works offline |
+| Unlock with the master password | Works offline, but not after the server ended the session. Unlike Android, the encrypted copy stays then |
 | View, add, edit, trash, restore and delete logins, cards, identities, notes | An item that changed elsewhere during an edit is shown in both versions |
 | Custom fields | Text and hidden can be added; yes/no can be changed; linked fields are kept but not shown as links |
 | Master-password prompt for protected items | Nothing but the list row is shown before it |

@@ -15,6 +15,7 @@ Krotri Account sign-in is not available on Linux yet.
 - The offline copy belongs to one server, one account and one version. An older or foreign copy is not opened, and a copy
   that cannot be deleted is reported.
 - Answers from a server have a size limit, and settings for the master password a lowest and a highest value.
-- A sync notices when the account's sessions were ended, its keys changed or the account no longer exists.
+- A sync notices when the account's sessions were ended, its keys changed, or the account was switched off or no longer exists.
+- When the server ends a session, the vault locks and asks for a new sign-in. The offline copy stays until you sign out.
 - Items, folders, collections and organisations that cannot be read are counted and shown.
 - The app shows its licence, and the package and the app carry the licence texts of everything in it.

@@ -20,6 +20,8 @@ a public issue.
 - **What the last account leaves behind.** Locking and signing out clear open pages, search, typed text and whatever the
   app put on the clipboard. An answer that arrives later is dropped. Signing out also deletes the offline copy and the
   keyring entry; only the server's address stays filled in.
+- **An ended session.** When the server ends it, or the password was changed elsewhere, the vault locks and opens only
+  after a new sign-in, also offline and after a restart. The encrypted copy stays until you sign out.
 - **A Krotri password in the wrong place.** The Krotri build refuses `krotri.app` and every name under it as a
   self-hosted address and locks the password field while one is entered.
 
