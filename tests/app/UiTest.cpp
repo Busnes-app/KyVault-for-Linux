@@ -58,6 +58,20 @@ private Q_SLOTS:
         QTest::qWait(500);
         QCOMPARE(QDir(cache.path()).entryList(QDir::Files), QStringList());
     }
+    void anEntryTheKeyringKeepsIsNamed()
+    {
+        UiRig r;
+        r.store.value = "{\"nonsense\":1}";
+        r.vault.start();
+        r.store.available = false;
+        QTRY_VERIFY(r.vault.keyringRemains());
+        for (const auto& [w, h] : {std::pair{360, 720}, {720, 360}}) {
+            m_tag = u"%1x%2-light"_s.arg(w).arg(h);
+            r.size(w, h);
+            QVERIFY(r.find(u"keyringRemains"_s));
+            look(r, u"keyring-remains"_s);
+        }
+    }
     void everyScreen_data()
     {
         QTest::addColumn<int>("w");

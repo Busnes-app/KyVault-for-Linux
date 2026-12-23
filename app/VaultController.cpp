@@ -90,10 +90,11 @@ void VaultController::start()
             finishStart();
             return;
         }
+        m_keyring.found();
         m_core.call("restore", QJsonDocument::fromJson(value).object(), [this](const CoreClient::Reply& r) {
             // "unavailable" is about the disk, not about the copy: the next start may read it.
             if (!r.ok() && r.error != QLatin1String("superseded") && r.error != QLatin1String("unavailable")) {
-                m_keyring.remove();
+                removeSession();
                 dropCopy();
             }
             finishStart();
@@ -111,6 +112,12 @@ void VaultController::continueWithoutKeyring()
 void VaultController::dropCopy()
 {
     m_core.callSync("persist", {{QStringLiteral("on"), false}});
+}
+
+// When the keyring refuses, the entry is still there. The next start finds no copy for it and tries again.
+void VaultController::removeSession()
+{
+    m_keyring.remove([this](SecretStore::Result) { Q_EMIT statusChanged(); });
 }
 
 void VaultController::finishStart()
@@ -224,7 +231,7 @@ void VaultController::reply(const QJSValue& callback, const QVariantMap& map)
 void VaultController::signOut(const QJSValue& callback)
 {
     const CoreClient::Reply r = m_core.callSync("sign_out", {{QStringLiteral("wait"), false}});
-    m_keyring.remove();
+    removeSession();
     m_settings->remove(kEmailKey);
     refresh();
     Q_EMIT settingsChanged();
@@ -247,7 +254,7 @@ void VaultController::storeSession()
     if (!session)
         return;
     if (session->value.isEmpty()) {
-        m_keyring.remove();
+        removeSession();
         return;
     }
     if (m_memoryOnly)

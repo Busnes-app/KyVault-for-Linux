@@ -16,7 +16,11 @@ public:
     {
     }
     void write(const QByteArray& value, Done done) { put({value, std::move(done)}); }
-    void remove() { put({std::nullopt, [](SecretStore::Result) {}}); }
+    void remove(Done done) { put({std::nullopt, std::move(done)}); }
+    // An entry of this app is or may be in the keyring.
+    bool stored() const { return m_stored; }
+    bool busy() const { return m_busy; }
+    void found() { m_stored = true; }
 
 private:
     struct Change
@@ -34,8 +38,10 @@ private:
     {
         const Change now = *std::exchange(m_next, std::nullopt);
         m_busy = true;
-        const Done finished = [this, done = now.done](SecretStore::Result result) {
+        const Done finished = [this, done = now.done, wrote = now.value.has_value()](SecretStore::Result result) {
             m_busy = false;
+            if (result != SecretStore::Result::Unavailable)
+                m_stored = wrote;
             if (m_next)
                 next();
             else
@@ -47,4 +53,5 @@ private:
     SecretStore* m_store;
     std::optional<Change> m_next;
     bool m_busy = false;
+    bool m_stored = false;
 };
