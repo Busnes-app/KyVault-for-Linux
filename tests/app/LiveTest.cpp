@@ -2,6 +2,9 @@
 // after the core's `register_for_ui` test has made the account.
 #include "UiRig.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
+
 class LiveTest : public QObject
 {
     Q_OBJECT
@@ -84,6 +87,8 @@ private Q_SLOTS:
         QTRY_VERIFY(QFile::exists(r.dir.filePath(u"data/vault.cache"_s)));
         QVERIFY(!r.store.value.isEmpty());
         QVERIFY(!r.store.value.contains("correct horse"));
+        // The keyring knows which copy is the newest, so that an older one is noticed.
+        QVERIFY(QJsonDocument::fromJson(r.store.value).object().value(u"cache_version"_s).toInt() > 1);
         VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
         again.start();
         QTRY_COMPARE(again.phase(), u"locked"_s);

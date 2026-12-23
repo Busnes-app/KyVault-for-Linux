@@ -4,6 +4,7 @@ import "../components"
 
 FormFlick {
     id: root
+    signal openPage(string name)
     KvText { text: i18n("Settings"); color: Theme.inkStrong; font.pixelSize: 24; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
     Card {
         title: i18n("Appearance")
@@ -28,7 +29,17 @@ FormFlick {
             KvButton { kind: "danger"; iconName: "log-out"; text: Vault.demo ? i18n("Leave demo") : i18n("Sign out"); onClicked: Vault.demo ? Vault.run("sign_out", {}) : confirm.open() }
         }
     }
-    KvText { width: parent.width; text: i18n("%1 %2 · GPL-3.0-only", brand.name, brand.version); font.pixelSize: 13; color: Theme.inkMuted; horizontalAlignment: Text.AlignHCenter }
+    Card {
+        title: i18n("About")
+        KvText { width: parent.width; text: i18n("%1 %2", brand.name, brand.version); color: Theme.inkStrong }
+        KvText { objectName: "legalNotice"; width: parent.width; font.pixelSize: 13; text: i18n("Copyright © 2026 Busnes.app. This is free software. You may pass it on and change it under the GNU General Public License, version 3. It comes with no warranty, to the extent the law permits.") }
+        Flow {
+            width: parent.width
+            spacing: 8
+            KvButton { objectName: "licences"; kind: "plain"; text: i18n("Licences"); onClicked: root.openPage("licences") }
+            KvButton { kind: "plain"; iconName: "external-link"; text: i18n("Source code"); onClicked: Vault.openUrl(brand.source) }
+        }
+    }
     LegalFooter { }
     KvDialog { id: confirm; title: i18n("Sign out?"); text: i18n("This removes the vault's offline copy from this device. Your items stay on the server."); action: i18n("Sign out"); onConfirmed: { close(); Vault.run("sign_out", {}) } }
 }

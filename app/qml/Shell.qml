@@ -15,12 +15,16 @@ Item {
     property bool editing: false
     property string editId
 
+    // Moving on asks for the master password of a protected item again. Its editor belongs to it.
+    onSelectedChanged: Vault.get("close_item")
+
     function openItem(id) { if (!editing) selected = id }
     function openEditor(id) { editId = id; editing = true }
     // Handles Escape and the phone's back gesture. Returns false when there is nothing to close.
     function goBack() {
         if (drawer.opened) drawer.close()
         else if (editing) editor.item.leave()
+        else if (page === "licences") { if (!other.item.goBack()) page = "settings" }
         else if (page !== "vault") page = "vault"
         else if (phone && selected !== "") selected = ""
         else return false
@@ -111,9 +115,16 @@ Item {
             }
         }
         Loader {
+            id: other
             anchors.fill: parent
             active: root.page !== "vault"
-            source: root.page === "generator" ? "pages/Generator.qml" : root.page === "settings" ? "pages/Settings.qml" : ""
+            source: ({ generator: "pages/Generator.qml", settings: "pages/Settings.qml", licences: "pages/Licences.qml" })[root.page] || ""
+        }
+        Connections {
+            target: other.item
+            ignoreUnknownSignals: true
+            function onOpenPage(name) { root.page = name }
+            function onBack() { root.page = "settings" }
         }
     }
 
@@ -131,7 +142,7 @@ Item {
                 AbstractButton {
                     id: tab
                     required property var modelData
-                    readonly property bool current: root.page === modelData.p
+                    readonly property bool current: root.page === modelData.p || root.page === "licences" && modelData.p === "settings"
                     objectName: "nav-" + modelData.p
                     width: nav.width / 3
                     height: nav.height

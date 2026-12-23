@@ -8,6 +8,8 @@ Item {
     property string itemId
     property bool showBack: false
     property var d: null
+    // An item that asks for the master password first has only what the list shows, see item::detail.
+    readonly property bool open: d !== null && !d.needsReprompt
     signal back()
     signal edit()
     signal gone()
@@ -20,7 +22,7 @@ Item {
 
     function load() {
         const r = itemId ? Vault.get("item", { id: itemId }) : { ok: false }
-        d = r.ok ? r.value : null
+        d = r.ok ? Object.assign({ uris: [], identity: [], fields: [], notes: "", attachments: 0 }, r.value) : null
         if (itemId && !r.ok && r.code === "not_found")
             gone()
         tick()
@@ -33,14 +35,13 @@ Item {
         code.remaining = r.ok ? r.value.remaining : 0
         code.period = r.ok ? r.value.period : 30
     }
-    onItemIdChanged: { Vault.get("close_item"); flick.contentY = 0; load() }
+    onItemIdChanged: { flick.contentY = 0; load() }
     Component.onCompleted: load()
-    Component.onDestruction: Vault.get("close_item")
     Connections { target: Vault; function onContentsChanged() { root.load() } }
-    Timer { interval: 1000; repeat: true; running: root.visible && root.d !== null && root.d.hasTotp; onTriggered: root.tick() }
+    Timer { interval: 1000; repeat: true; running: root.visible && root.open && root.d.hasTotp; onTriggered: root.tick() }
 
     function act(method, done) {
-        Vault.run(method, { id: itemId }, r => { if (!r.ok) Vault.toast(r.text); else if (done) Vault.toast(done) })
+        Vault.run(method, { id: itemId, base: d.base }, r => { if (!r.ok) Vault.toast(r.text); else if (done) Vault.toast(done) })
     }
 
     ColumnLayout {
@@ -60,11 +61,11 @@ Item {
                 iconName: root.d && root.d.favorite ? "star-filled" : "star"
                 tint: root.d && root.d.favorite ? Theme.accent : Theme.ink
                 text: root.d && root.d.favorite ? i18n("Remove from favourites") : i18n("Add to favourites")
-                onClicked: Vault.run("set_favorite", { id: root.itemId, on: !root.d.favorite }, r => { if (!r.ok) Vault.toast(r.text) })
+                onClicked: Vault.run("set_favorite", { id: root.itemId, base: root.d.base, on: !root.d.favorite }, r => { if (!r.ok) Vault.toast(r.text) })
             }
             KvIconButton { objectName: "edit"; visible: root.d !== null && root.d.editable && root.d.viewPassword && !root.d.needsReprompt && ["login", "card", "identity", "note"].includes(root.d.type); iconName: "pencil"; text: i18n("Edit"); onClicked: root.edit() }
             KvIconButton { visible: root.d !== null && root.d.trashed; iconName: "rotate-ccw"; text: i18n("Restore"); onClicked: root.act("restore_item", i18n("Restored")) }
-            KvIconButton { visible: root.d !== null && (root.d.trashed || root.d.editable); iconName: "trash-2"; tint: Theme.danger; text: root.d && root.d.trashed ? i18n("Delete for good") : i18n("Move to trash"); onClicked: remove.open() }
+            KvIconButton { visible: root.d !== null && (root.d.trashed || root.d.editable); iconName: "trash-2"; tint: Theme.danger; text: root.d && root.d.trashed ? i18n("Delete for good") : i18n("Move to trash"); onClicked: remove.question() }
         }
         FormFlick {
             id: flick
@@ -82,15 +83,15 @@ Item {
                 KvButton { text: i18n("Enter master password"); iconName: "lock"; onClicked: reprompt.open() }
             }
             Card {
-                visible: root.d !== null && root.d.type === "login" && !!(root.d.username || root.d.hasPassword || root.d.hasTotp || root.d.uris.length || root.d.passkeys)
+                visible: root.open && root.d.type === "login" && !!(root.d.username || root.d.hasPassword || root.d.hasTotp || root.d.uris.length || root.d.passkeys)
                 ValueRow { visible: value !== ""; itemId: root.itemId; label: i18n("Username"); value: root.d && root.d.username || "" }
-                ValueRow { objectName: "passwordRow"; visible: root.d !== null && root.d.hasPassword && !root.d.needsReprompt; itemId: root.itemId; field: "password"; secret: true; label: i18n("Password") }
+                ValueRow { objectName: "passwordRow"; visible: root.d !== null && root.d.hasPassword; itemId: root.itemId; field: "password"; secret: true; label: i18n("Password") }
                 RowLayout {
                     id: code
                     property string text
                     property int remaining
                     property int period: 30
-                    visible: root.d !== null && root.d.hasTotp && !root.d.needsReprompt
+                    visible: root.d !== null && root.d.hasTotp
                     width: parent.width
                     spacing: 0
                     Column {
@@ -110,29 +111,29 @@ Item {
                 KvText { width: parent.width; visible: root.d !== null && !root.d.viewPassword; text: i18n("Your organisation lets you use this login without seeing its password."); color: Theme.inkMuted; font.pixelSize: 13 }
             }
             Card {
-                visible: root.d !== null && root.d.type === "card"
+                visible: root.open && root.d.type === "card"
                 readonly property var c: root.d && root.d.card || {}
                 ValueRow { visible: value !== ""; itemId: root.itemId; label: i18n("Name on card"); value: parent.parent.c.cardholderName || "" }
-                ValueRow { visible: !!parent.parent.c.hasNumber && !root.d.needsReprompt; itemId: root.itemId; field: "number"; secret: true; label: i18n("Card number") }
+                ValueRow { visible: !!parent.parent.c.hasNumber; itemId: root.itemId; field: "number"; secret: true; label: i18n("Card number") }
                 ValueRow { visible: value !== ""; itemId: root.itemId; label: i18n("Brand"); value: parent.parent.c.brand || "" }
                 ValueRow { visible: !!(parent.parent.c.expMonth || parent.parent.c.expYear); itemId: root.itemId; label: i18n("Expires"); value: [parent.parent.c.expMonth, parent.parent.c.expYear].filter(x => x).join(" / ") }
-                ValueRow { visible: !!parent.parent.c.hasCode && !root.d.needsReprompt; itemId: root.itemId; field: "code"; secret: true; label: i18n("Security code") }
+                ValueRow { visible: !!parent.parent.c.hasCode; itemId: root.itemId; field: "code"; secret: true; label: i18n("Security code") }
             }
             Card {
-                visible: root.d !== null && root.d.type === "identity" && root.d.identity.length > 0
+                visible: root.open && root.d.type === "identity" && root.d.identity.length > 0
                 Repeater {
                     model: root.d && root.d.identity || []
-                    ValueRow { required property var modelData; visible: !(modelData.secret && root.d && root.d.needsReprompt); itemId: root.itemId; field: modelData.field; label: root.idLabels[modelData.field]; secret: modelData.secret; value: modelData.value }
+                    ValueRow { required property var modelData; itemId: root.itemId; field: modelData.field; label: root.idLabels[modelData.field]; secret: modelData.secret; value: modelData.value }
                 }
             }
             Card {
-                visible: root.d !== null && root.d.type === "sshkey"
+                visible: root.open && root.d.type === "sshkey"
                 ValueRow { itemId: root.itemId; label: i18n("Public key"); mono: true; value: root.d && root.d.sshKey ? root.d.sshKey.publicKey : "" }
                 ValueRow { itemId: root.itemId; label: i18n("Fingerprint"); mono: true; value: root.d && root.d.sshKey ? root.d.sshKey.fingerprint : "" }
-                ValueRow { visible: root.d !== null && !root.d.needsReprompt; itemId: root.itemId; field: "privateKey"; label: i18n("Private key"); secret: true }
+                ValueRow { itemId: root.itemId; field: "privateKey"; label: i18n("Private key"); secret: true }
             }
             Card {
-                visible: root.d !== null && root.d.fields.length > 0 && !root.d.needsReprompt
+                visible: root.open && root.d.fields.length > 0
                 title: i18n("Custom fields")
                 Repeater {
                     model: root.d && root.d.fields || []
@@ -146,7 +147,7 @@ Item {
                 KvButton { kind: "plain"; iconName: "copy"; text: i18n("Copy notes"); onClicked: Vault.copyField(root.itemId, "notes") }
             }
             Card {
-                visible: root.d !== null && !root.d.needsReprompt && (root.d.historyCount || 0) > 0 && root.d.viewPassword
+                visible: root.open && (root.d.historyCount || 0) > 0 && root.d.viewPassword
                 title: i18n("Earlier passwords")
                 Repeater {
                     model: root.d && root.d.historyCount || 0
@@ -157,20 +158,24 @@ Item {
                 width: parent.width
                 spacing: 4
                 KvText { width: parent.width; visible: root.d !== null && root.d.attachments > 0; text: root.d ? i18np("%1 attachment. Open it in the web vault.", "%1 attachments. Open them in the web vault.", root.d.attachments) : ""; color: Theme.inkMuted; font.pixelSize: 13 }
-                KvText { width: parent.width; text: root.d ? i18n("Updated %1", new Date(root.d.updated).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""; color: Theme.inkMuted; font.pixelSize: 13 }
+                KvText { width: parent.width; visible: root.open; text: root.open ? i18n("Updated %1", new Date(root.d.updated).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""; color: Theme.inkMuted; font.pixelSize: 13 }
             }
         }
     }
     KvDialog {
         id: remove
-        readonly property bool forever: root.d !== null && root.d.trashed
+        objectName: "remove"
+        // The question is about the item as it was when it was asked.
+        property bool forever: false
+        property string base
+        function question() { forever = root.d.trashed; base = root.d.base; open() }
         title: forever ? i18n("Delete for good?") : i18n("Move to trash?")
         text: forever ? i18n("This cannot be undone.") : i18n("You can restore it from the trash.")
         action: forever ? i18n("Delete") : i18n("Move to trash")
         danger: true
         onConfirmed: {
             busy = true
-            Vault.run(forever ? "delete" : "trash", { id: root.itemId }, r => { busy = false; if (r.ok) { close(); root.gone() } else error = r.text })
+            Vault.run(forever ? "delete" : "trash", { id: root.itemId, base: base }, r => { busy = false; if (r.ok) { close(); root.gone() } else error = r.text })
         }
     }
     KvDialog {

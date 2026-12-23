@@ -101,6 +101,17 @@ struct UiRig
         (input ? input : f)->setProperty("text", text);
         return true;
     }
+    // Opens the item with this name, and returns its ID.
+    QString open(const QString& name)
+    {
+        const QVariantList rows = vault.get(u"list"_s, {{u"query"_s, name}}).value(u"value"_s).toList();
+        const QString id = rows.isEmpty() ? QString() : rows.constFirst().toMap().value(u"id"_s).toString();
+        auto* shell = qvariant_cast<QQuickItem*>(find(u"view"_s)->property("item"));
+        QMetaObject::invokeMethod(shell, "openItem", QVariant(id));
+        QTest::qWait(100);
+        return id;
+    }
+    QVariantMap value(const QString& method, const QVariantMap& params) { return vault.get(method, params).value(u"value"_s).toMap(); }
     // Everything in the scene that holds this text, hidden items and closed popups included.
     QStringList holding(const QString& text) const
     {

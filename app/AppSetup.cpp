@@ -2,6 +2,7 @@
 
 #include "Brand.h"
 #include "IconProvider.h"
+#include "Notices.h"
 #include "Theme.h"
 #include "VaultController.h"
 
@@ -27,6 +28,7 @@ void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& t
     QQmlEngine::setObjectOwnership(vault.items(), QQmlEngine::CppOwnership);
     qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Vault", &vault);
     qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Theme", &theme);
+    qmlRegisterSingletonInstance("com.kysecurity.vault", 1, 0, "Notices", new Notices(&engine));
     engine.rootContext()->setContextProperty(
         QStringLiteral("brand"),
         QVariantMap{{QStringLiteral("krotri"), bool(KY_BRAND_KROTRI)},
@@ -34,5 +36,6 @@ void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& t
                     {QStringLiteral("operatorLine"), QStringLiteral(KY_BRAND_OPERATOR_LINE)},
                     {QStringLiteral("eula"), QStringLiteral(KY_BRAND_EULA_URL)},
                     {QStringLiteral("privacy"), QStringLiteral(KY_BRAND_PRIVACY_URL)},
+                    {QStringLiteral("source"), QStringLiteral(KYVAULT_SOURCE_URL)},
                     {QStringLiteral("version"), QStringLiteral(KYVAULT_VERSION)}});
 }
