@@ -9,7 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bitwarden_crypto::{EncString, KeyDecryptable, KeyEncryptable, SymmetricCryptoKey, SymmetricKeyAlgorithm};
+use bitwarden_crypto::{
+    EncString, KeyDecryptable, KeyEncryptable, SymmetricCryptoKey, SymmetricKeyAlgorithm,
+};
 
 use crate::{
     data::VaultData,
@@ -21,7 +23,9 @@ pub fn path(dir: &Path) -> PathBuf {
 }
 
 pub fn new_key() -> String {
-    SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac).to_base64().to_string()
+    SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac)
+        .to_base64()
+        .to_string()
 }
 
 fn key(b64: &str) -> Result<SymmetricCryptoKey> {
@@ -34,7 +38,11 @@ pub fn save(dir: &Path, key_b64: &str, data: &VaultData) -> Result<()> {
         .encrypt_with_key(&key(key_b64)?)
         .map_err(|_| Error::Internal("cache encryption"))?;
     let io = |_| Error::Internal("cache write");
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(io)?;
     let tmp = dir.join("vault.cache.new");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -50,7 +58,9 @@ pub fn save(dir: &Path, key_b64: &str, data: &VaultData) -> Result<()> {
 
 pub fn load(dir: &Path, key_b64: &str) -> Result<VaultData> {
     let sealed = fs::read_to_string(path(dir)).map_err(|_| Error::NotFound)?;
-    let sealed: EncString = sealed.parse().map_err(|_| Error::Internal("cache format"))?;
+    let sealed: EncString = sealed
+        .parse()
+        .map_err(|_| Error::Internal("cache format"))?;
     let plain: String = sealed
         .decrypt_with_key(&key(key_b64)?)
         .map_err(|_| Error::Internal("cache decryption"))?;

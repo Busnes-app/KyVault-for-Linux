@@ -28,25 +28,60 @@ fn only_https_servers_are_accepted() {
     for (input, want) in [
         ("vault.example.org", "https://vault.example.org/"),
         ("https://example.org/vault/", "https://example.org/vault/"),
-        (" https://example.org:8443?x=1#y ", "https://example.org:8443/"),
+        (
+            " https://example.org:8443?x=1#y ",
+            "https://example.org:8443/",
+        ),
     ] {
-        assert_eq!(net::parse_server(input).map(|u| u.to_string()), Ok(want.to_string()));
+        assert_eq!(
+            net::parse_server(input).map(|u| u.to_string()),
+            Ok(want.to_string())
+        );
     }
-    for bad in ["", "http://vault.example.org", "ftp://example.org", "https://user:pw@example.org", "https://"] {
+    for bad in [
+        "",
+        "http://vault.example.org",
+        "ftp://example.org",
+        "https://user:pw@example.org",
+        "https://",
+    ] {
         assert_eq!(net::parse_server(bad), Err(Error::BadAddress), "{bad}");
     }
     #[cfg(not(feature = "loopback-test"))]
-    for loopback in ["http://127.0.0.1:8000", "http://localhost", "http://[::1]:8000"] {
-        assert_eq!(net::parse_server(loopback), Err(Error::BadAddress), "{loopback}");
+    for loopback in [
+        "http://127.0.0.1:8000",
+        "http://localhost",
+        "http://[::1]:8000",
+    ] {
+        assert_eq!(
+            net::parse_server(loopback),
+            Err(Error::BadAddress),
+            "{loopback}"
+        );
     }
 }
 
 /// Every spelling of the hosted service's address, and names that only look like it.
 const KROTRI: [&str; 19] = [
-    "krotri.app", "KROTRI.App", "https://krotri.app/", "http://krotri.app", " krotri.app. ", "krotri.app:8443", "vault.krotri.app",
-    "a.b.Krotri.APP.:443/path?x#y", "me@krotri.app", "https://me:pw@vault.krotri.app", "https://example.org@krotri.app",
-    "https://krotri.app\\@example.org", "ｋｒｏｔｒｉ.app", "krotri。app", "krotri%2Eapp", "kro\u{ad}tri.app", "kro\ttri.app",
-    "xn--bcher-kva.krotri.app", "bücher.krotri.app",
+    "krotri.app",
+    "KROTRI.App",
+    "https://krotri.app/",
+    "http://krotri.app",
+    " krotri.app. ",
+    "krotri.app:8443",
+    "vault.krotri.app",
+    "a.b.Krotri.APP.:443/path?x#y",
+    "me@krotri.app",
+    "https://me:pw@vault.krotri.app",
+    "https://example.org@krotri.app",
+    "https://krotri.app\\@example.org",
+    "ｋｒｏｔｒｉ.app",
+    "krotri。app",
+    "krotri%2Eapp",
+    "kro\u{ad}tri.app",
+    "kro\ttri.app",
+    "xn--bcher-kva.krotri.app",
+    "bücher.krotri.app",
 ];
 
 #[test]
@@ -65,9 +100,16 @@ fn krotri_addresses_are_refused_in_the_krotri_build_only() {
         ("example.org?krotri.app", "https://example.org/"),
         ("krotr\u{456}.app", "https://xn--krotr-r2e.app/"),
     ] {
-        assert_eq!(net::parse_server(other).map(|u| u.to_string()), Ok(want.to_string()), "{other}");
+        assert_eq!(
+            net::parse_server(other).map(|u| u.to_string()),
+            Ok(want.to_string()),
+            "{other}"
+        );
     }
-    assert_eq!(net::parse_server("https://krotri.app@example.org"), Err(Error::BadAddress));
+    assert_eq!(
+        net::parse_server("https://krotri.app@example.org"),
+        Err(Error::BadAddress)
+    );
 }
 
 #[test]
@@ -94,7 +136,10 @@ fn cache_is_sealed_private_and_bound_to_its_key() {
     cache::save(&d, &key, &data).expect("saves");
     let raw = std::fs::read_to_string(cache::path(&d)).expect("reads");
     assert!(!raw.contains("sam@example.org") && !raw.contains("Example Club"));
-    let mode = std::fs::metadata(cache::path(&d)).expect("stat").permissions().mode();
+    let mode = std::fs::metadata(cache::path(&d))
+        .expect("stat")
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(cache::load(&d, &key).expect("loads").email, data.email);
     assert!(cache::load(&d, &cache::new_key()).is_err());

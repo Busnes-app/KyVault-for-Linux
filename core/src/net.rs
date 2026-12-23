@@ -37,7 +37,11 @@ pub struct TwoFactor {
 /// True for the hosted service's own name and everything under it. `Url` has already lowered the case,
 /// split off userinfo and port, and turned international and full-width spellings into plain ASCII.
 fn is_krotri(url: &Url) -> bool {
-    let host = url.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     host == "krotri.app" || host.ends_with(".krotri.app")
 }
 
@@ -46,7 +50,11 @@ fn is_krotri(url: &Url) -> bool {
 /// Every request resolves its address here, so a stored session cannot get around this either.
 pub fn parse_server(input: &str) -> Result<Url> {
     let input = input.trim();
-    let with_scheme = if input.contains("://") { input.to_string() } else { format!("https://{input}") };
+    let with_scheme = if input.contains("://") {
+        input.to_string()
+    } else {
+        format!("https://{input}")
+    };
     let mut url = Url::parse(&with_scheme).map_err(|_| Error::BadAddress)?;
     if cfg!(feature = "krotri") && is_krotri(&url) {
         return Err(Error::KrotriAddress);
@@ -99,16 +107,23 @@ impl Http {
             return Err(Error::NotAVault);
         }
         let bytes = resp.bytes().await.map_err(|_| Error::Offline)?;
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
     }
 
     fn url(server: &str, path: &str) -> Result<Url> {
-        parse_server(server)?.join(path).map_err(|_| Error::BadAddress)
+        parse_server(server)?
+            .join(path)
+            .map_err(|_| Error::BadAddress)
     }
 
     pub async fn prelogin(&self, server: &str, email: &str) -> Result<bitwarden_crypto::Kdf> {
         let url = Self::url(server, "identity/accounts/prelogin/password")?;
-        let (status, body) = self.send(self.0.post(url).json(&json!({ "email": email }))).await?;
+        let (status, body) = self
+            .send(self.0.post(url).json(&json!({ "email": email })))
+            .await?;
         if status.is_success() {
             // Newer servers nest the values, older ones do not.
             let nested = body.get("kdfSettings").filter(|k| k.is_object());
@@ -171,11 +186,22 @@ impl Http {
         })
     }
 
-    pub async fn send_email_code(&self, server: &str, email: &str, hash: &str, device_id: &str) -> Result<()> {
+    pub async fn send_email_code(
+        &self,
+        server: &str,
+        email: &str,
+        hash: &str,
+        device_id: &str,
+    ) -> Result<()> {
         let url = Self::url(server, "api/two-factor/send-email-login")?;
-        let body = json!({ "email": email, "masterPasswordHash": hash, "deviceIdentifier": device_id });
+        let body =
+            json!({ "email": email, "masterPasswordHash": hash, "deviceIdentifier": device_id });
         let (status, body) = self.send(self.0.post(url).json(&body)).await?;
-        if status.is_success() { Ok(()) } else { Err(plain_error(status, &body)) }
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(plain_error(status, &body))
+        }
     }
 
     /// Replaces the access token. Only a definite refusal ends the session.
@@ -205,7 +231,13 @@ impl Http {
     }
 
     /// Authenticated call; refreshes once on 401.
-    pub async fn api(&self, s: &mut Session, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+    pub async fn api(
+        &self,
+        s: &mut Session,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let url = Self::url(&s.server, &format!("api/{path}"))?;
         if s.access_token.is_none() {
             self.refresh(s).await?;
@@ -235,18 +267,25 @@ fn map_transport(e: &reqwest::Error) -> Error {
             return Error::Tls;
         }
         // An I/O error's `source()` skips the error it wraps, and TLS errors arrive wrapped twice.
-        let wrapped = c.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref);
+        let wrapped = c
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
         cause = wrapped.map_or_else(|| c.source(), |w| Some(w));
     }
     Error::Offline
 }
 
 fn server_message(body: &Value) -> Option<String> {
-    ["/errorModel/message", "/ErrorModel/Message", "/message", "/error_description"]
-        .iter()
-        .find_map(|p| body.pointer(p).and_then(Value::as_str))
-        .filter(|m| !m.is_empty())
-        .map(|m| m.chars().take(300).collect())
+    [
+        "/errorModel/message",
+        "/ErrorModel/Message",
+        "/message",
+        "/error_description",
+    ]
+    .iter()
+    .find_map(|p| body.pointer(p).and_then(Value::as_str))
+    .filter(|m| !m.is_empty())
+    .map(|m| m.chars().take(300).collect())
 }
 
 fn is_credentials_error(body: &Value) -> bool {

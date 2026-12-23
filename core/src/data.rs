@@ -115,18 +115,28 @@ pub fn parse_sync(mut v: Value) -> Result<VaultData> {
             WrappedAccountCryptographicState::try_from(&m).map_err(|_| bad())?
         }
         None => WrappedAccountCryptographicState::V1 {
-            private_key: text(&v, "/profile/privateKey").and_then(|k| k.parse().ok()).ok_or_else(bad)?,
+            private_key: text(&v, "/profile/privateKey")
+                .and_then(|k| k.parse().ok())
+                .ok_or_else(bad)?,
         },
     };
 
     let mut org_keys = HashMap::new();
     let mut organizations = Vec::new();
-    for o in v.pointer("/profile/organizations").and_then(Value::as_array).into_iter().flatten() {
+    for o in v
+        .pointer("/profile/organizations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let id = text(o, "/id").and_then(|i| i.parse::<OrganizationId>().ok());
         let key = text(o, "/key").and_then(|k| k.parse::<UnsignedSharedKey>().ok());
         if let (Some(id), Some(key)) = (id, key) {
             org_keys.insert(id, key);
-            organizations.push(Organization { id, name: text(o, "/name").unwrap_or_default() });
+            organizations.push(Organization {
+                id,
+                name: text(o, "/name").unwrap_or_default(),
+            });
         }
     }
 
@@ -138,7 +148,10 @@ pub fn parse_sync(mut v: Value) -> Result<VaultData> {
             Err(_) => unreadable += 1,
         }
     }
-    let folders = list(&mut v, "folders").into_iter().filter_map(|f| parse_folder(f).ok()).collect();
+    let folders = list(&mut v, "folders")
+        .into_iter()
+        .filter_map(|f| parse_folder(f).ok())
+        .collect();
     let collections = list(&mut v, "collections")
         .into_iter()
         .filter_map(|c| serde_json::from_value::<CollectionDetailsResponseModel>(c).ok())

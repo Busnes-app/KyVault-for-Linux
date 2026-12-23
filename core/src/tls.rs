@@ -26,7 +26,8 @@ pub fn key_meets_floor(der: &[u8]) -> bool {
         Ok(PublicKey::RSA(k)) => {
             let m: &[u8] = k.modulus;
             let m = &m[m.iter().take_while(|b| **b == 0).count()..];
-            let bits = (m.len() * 8).saturating_sub(m.first().map_or(0, |b| b.leading_zeros() as usize));
+            let bits =
+                (m.len() * 8).saturating_sub(m.first().map_or(0, |b| b.leading_zeros() as usize));
             bits >= 2048
         }
         Ok(PublicKey::EC(k)) => k.key_size() >= 256,
@@ -47,12 +48,16 @@ impl ServerCertVerifier for FloorVerifier {
         ocsp: &[u8],
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        if !std::iter::once(end_entity).chain(intermediates).all(|c| key_meets_floor(c)) {
+        if !std::iter::once(end_entity)
+            .chain(intermediates)
+            .all(|c| key_meets_floor(c))
+        {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
             ));
         }
-        self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
     }
 
     fn verify_tls12_signature(
@@ -78,7 +83,9 @@ impl ServerCertVerifier for FloorVerifier {
     }
 }
 
-pub fn config_with_roots(certs: impl IntoIterator<Item = CertificateDer<'static>>) -> Result<ClientConfig> {
+pub fn config_with_roots(
+    certs: impl IntoIterator<Item = CertificateDer<'static>>,
+) -> Result<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(certs.into_iter().filter(|c| key_meets_floor(c)));
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
