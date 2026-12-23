@@ -8,6 +8,7 @@ if [[ "$part" == all || "$part" == core ]]; then
   (cd core
     if cargo tree --locked -e normal,build --prefix none | grep -iE 'commercial|bitwarden_license'; then
       echo "Bitwarden-Licensed code is in the dependency tree" >&2; exit 1; fi
+    cargo fmt --check
     cargo clippy --locked --all-targets --features loopback-test -- -D warnings
     cargo test --locked --test network --test vectors --test items
     cargo clippy --locked --all-targets --features krotri -- -D warnings
