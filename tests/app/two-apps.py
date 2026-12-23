@@ -36,6 +36,10 @@ def secrets(method, args, path="/org/freedesktop/secrets", interface="Service"):
     return call("org.freedesktop.secrets", path, S + interface, method, args)
 
 
+def account(app):
+    return f"session {home / 'data' / app}"  # one entry per data folder
+
+
 def owner(app):
     try:
         return call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", GLib.Variant("(s)", (app,)))[0]
@@ -44,7 +48,7 @@ def owner(app):
 
 
 def entry(app):
-    found = secrets("SearchItems", GLib.Variant("(a{ss})", ({"server": app, "user": "session"},)))[0]
+    found = secrets("SearchItems", GLib.Variant("(a{ss})", ({"server": app, "user": account(app)},)))[0]
     return {p: bytes(s[2]) for p, s in secrets("GetSecrets", GLib.Variant("(aoo)", (found, "/")))[0].items()}
 
 
@@ -85,7 +89,7 @@ def seed(app):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     (home / "data" / app).chmod(0o700)  # the core refuses a folder that others may open
-    attributes = {"server": app, "user": "session", "type": "plaintext", "xdg:schema": "org.qt.keychain"}
+    attributes = {"server": app, "user": account(app), "type": "plaintext", "xdg:schema": "org.qt.keychain"}
     secrets("CreateItem", GLib.Variant("(a{sv}(oayays)b)", ({S + "Item.Attributes": GLib.Variant("a{ss}", attributes)}, ("/", b"", b"{}", "text/plain"), True)),
             "/org/freedesktop/secrets/collection/test", "Collection")
 
@@ -104,15 +108,15 @@ def check(what, true):
     print("ok:", what)
 
 
-def start(app):
+def start(app, *more):
     brand = "krotri" if "krotri" in app else "ky"
     build = next(b for b in builds if f"KY_BRAND:STRING={brand}\n" in Path(b, "CMakeCache.txt").read_text())
     env = [f"XDG_{k.upper()}_HOME={home / k}" for k in KINDS]
-    return subprocess.Popen([*inside, *env, f"{build}/app/{PROGRAMS[app]}"], start_new_session=True)
+    return subprocess.Popen([*inside, *env, *more, f"{build}/app/{PROGRAMS[app]}"], start_new_session=True)
 
 
-def stop(app, process):
-    os.killpg(process.pid, signal.SIGTERM)
+def stop(app, process, how=signal.SIGTERM):
+    os.killpg(process.pid, how)
     process.wait(20)
     until(f"{app} ended", lambda: owner(app) is None)
 
@@ -147,6 +151,28 @@ check("both run at the same time", len(set(owners.values())) == 2)
 for app in apps:
     check(f"a second start of {app} hands over and ends", start(app).wait(30) == 0)
     check("both first ones still run", {a: owner(a) for a in apps} == owners and all(p.poll() is None for p in running.values()))
+for app in apps:
+    # Without a common bus nobody can say that the app is open already. The lock on the folder still does.
+    seed(app)
+    before, own = (files(app), entry(app)), Watch(app)
+    second = start(app, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent")
+    try:
+        second.wait(6)
+        check(f"a second {app} without a bus shows why it does not go on", False)
+    except subprocess.TimeoutExpired:
+        pass
+    looked = {Path(p).name for p in own.seen()} - {app, "vault.ini"}
+    check(f"a second {app} without a bus tried the lock and opened no copy: {sorted(looked)}", looked == {"vault.lock"})
+    check(f"it changed neither files nor entry of {app}", (files(app), entry(app)) == before)
+    os.killpg(second.pid, signal.SIGTERM)
+    second.wait(20)
+    check(f"the first {app} still runs", owner(app) == owners[app])
+    # Killed, the first one cannot let go of anything. The kernel does.
+    stop(app, running[app], signal.SIGKILL)
+    running[app] = start(app)
+    until(f"{app} starts again after it was killed", lambda: owner(app))
+    until(f"{app} has the folder again", lambda: not (home / "data" / app / "vault.cache").exists())
+    owners[app] = owner(app)
 stop(apps[0], running[apps[0]])
 check(f"{apps[1]} runs on without {apps[0]}", owner(apps[1]) == owners[apps[1]] and running[apps[1]].poll() is None)
 stop(apps[1], running[apps[1]])
