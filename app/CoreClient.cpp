@@ -41,11 +41,16 @@ CoreClient::~CoreClient()
     kv_destroy(m_core);
 }
 
-CoreClient::Reply CoreClient::callSync(const char* method, const QJsonObject& params) const
+QByteArray CoreClient::input(QJsonObject params) const
 {
-    QByteArray in = QJsonDocument(params).toJson(QJsonDocument::Compact);
-    QByteArray out = takeString(kv_call(m_core, method, in.constData()));
-    wipe(in);
+    if (!params.contains(QLatin1String("at")))
+        params.insert(QStringLiteral("at"), m_epoch);
+    return QJsonDocument(params).toJson(QJsonDocument::Compact);
+}
+
+CoreClient::Reply CoreClient::exec(const KvCore* core, const char* method, QByteArray& params)
+{
+    QByteArray out = takeString(kv_call(core, method, params.data())); // data() detaches: only this copy is wiped
     const QJsonObject o = QJsonDocument::fromJson(out).object();
     wipe(out);
     Reply r;
@@ -59,13 +64,21 @@ CoreClient::Reply CoreClient::callSync(const char* method, const QJsonObject& pa
     return r;
 }
 
+CoreClient::Reply CoreClient::callSync(const char* method, QJsonObject params)
+{
+    QByteArray in = input(std::move(params));
+    Reply r = exec(m_core, method, in);
+    if (qstrcmp(method, "status") == 0)
+        m_epoch = r.value.toObject().value(QLatin1String("epoch"));
+    return r;
+}
+
 void CoreClient::call(const QByteArray& method, QJsonObject params, Handler handler)
 {
-    // A lock or sign-out may come before a worker is free. The core then refuses this command.
-    params.insert(QStringLiteral("at"), callSync("status").value.toObject().value(QLatin1String("epoch")));
-    m_pool.start([this, method, params, handler = std::move(handler)] {
-        const Reply r = callSync(method.constData(), params);
-        QMetaObject::invokeMethod(this, [handler, r] { handler(r); }, Qt::QueuedConnection);
+    // Only the text to send waits for a worker, and the core wipes it. It can hold a password.
+    m_pool.start([this, method, in = input(std::move(params)), handler = std::move(handler)]() mutable {
+        const Reply r = exec(m_core, method.constData(), in);
+        QMetaObject::invokeMethod(this, [handler = std::move(handler), r] { handler(r); }, Qt::QueuedConnection);
     });
 }
 

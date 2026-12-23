@@ -1,6 +1,6 @@
 # Everything except main(), so the tests run the shipped code.
 add_library(kyvaultapp STATIC
-  AppSetup.cpp ClipboardGuard.cpp CoreClient.cpp IconProvider.cpp ItemModel.cpp LockWatcher.cpp SecretStore.cpp
+  AppSetup.cpp ClipboardGuard.cpp CoreClient.cpp IconProvider.cpp ItemModel.cpp LockWatcher.cpp Notices.cpp SecretStore.cpp
   Theme.cpp VaultController.cpp)
 target_include_directories(kyvaultapp PUBLIC . "${CMAKE_BINARY_DIR}/brand")
 target_compile_definitions(kyvaultapp PRIVATE TRANSLATION_DOMAIN="kyvault")
@@ -13,6 +13,9 @@ qt_add_resources(kyvaultapp app PREFIX / BASE "${CMAKE_CURRENT_SOURCE_DIR}" FILE
 set(_icon "${KY_BRAND_ICON_DIR}/com.kysecurity.vault.svg")
 set_source_files_properties("${_icon}" PROPERTIES QT_RESOURCE_ALIAS icon.svg)
 qt_add_resources(kyvaultapp brand PREFIX /brand FILES "${_icon}")
+
+file(GLOB _notices CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/LICENSES/*")
+qt_add_resources(kyvaultapp legal PREFIX /legal BASE "${CMAKE_SOURCE_DIR}" FILES "${CMAKE_SOURCE_DIR}/LICENSE" ${_notices})
 
 add_executable(kyvault main.cpp)
 target_link_libraries(kyvault PRIVATE kyvaultapp KF6::DBusAddons)

@@ -21,6 +21,25 @@ class UiTest : public QObject
         QVERIFY2(bad.isEmpty(), qPrintable(name + u' ' + m_tag + u":\n  "_s + bad.join(u"\n  "_s)));
     }
 
+    // Types into the open editor of "Example Shop" while the same item changes elsewhere, then saves.
+    QString editBothWays(UiRig& r)
+    {
+        const QString id = r.open(u"Example Shop"_s);
+        QVariantMap theirs = r.value(u"edit_form"_s, {{u"id"_s, id}});
+        r.click(r.find(u"edit"_s));
+        r.type(u"name"_s, u"Mine"_s);
+        r.type(u"username"_s, u"typed here"_s);
+        QVariantMap login = theirs.value(u"login"_s).toMap();
+        login.insert(u"password"_s, u"newer"_s);
+        login.insert(u"username"_s, u"changed there"_s);
+        theirs.insert(u"login"_s, login);
+        r.vault.run(u"save"_s, {{u"form"_s, theirs}});
+        QTest::qWait(300);
+        r.click(r.find(u"save"_s));
+        QTest::qWait(300);
+        return id;
+    }
+
 private Q_SLOTS:
     void cleanup()
     {
@@ -104,12 +123,38 @@ private Q_SLOTS:
             if (phone)
                 QTest::keyClick(r.window, Qt::Key_Escape);
         }
+        // An item that asks for the master password first, and one that changed while it was edited.
+        r.open(u"Project board"_s);
+        look(r, u"protected"_s);
+        if (phone)
+            QTest::keyClick(r.window, Qt::Key_Escape);
+        editBothWays(r);
+        look(r, u"conflict"_s);
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(250);
+        QVERIFY(r.click(r.find({}, u"Discard"_s)));
+        QTest::qWait(300);
+        if (phone)
+            QTest::keyClick(r.window, Qt::Key_Escape);
         const auto page = [&](const QString& name, const QString& title) {
             QVERIFY(r.click(wide ? r.find({}, title) : r.find(u"nav-"_s + name)));
             look(r, name);
         };
         page(u"generator"_s, u"Generator"_s);
         page(u"settings"_s, u"Settings"_s);
+        QVERIFY(r.find(u"legalNotice"_s));
+        QVERIFY(r.click(r.find(u"licences"_s)));
+        look(r, u"licences"_s);
+        auto* licences = r.find(u"licenceList"_s);
+        QTest::mouseClick(r.window, Qt::LeftButton, {}, licences->mapToScene(QPointF(100, 20)).toPoint());
+        look(r, u"licence-text"_s);
+        QVERIFY(r.find(u"licenceText"_s)->property("count").toInt() > 600); // the whole GPL
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(100);
+        QVERIFY(r.find(u"licenceList"_s));
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QTest::qWait(100);
+        QVERIFY(r.find(u"legalNotice"_s));
         r.vault.lock();
         QTRY_COMPARE(r.vault.phase(), u"locked"_s);
         look(r, u"locked"_s);
@@ -304,6 +349,93 @@ private Q_SLOTS:
         QVERIFY(r.click(confirm));
         QTRY_COMPARE(r.vault.items()->count(), 0);
         QCOMPARE(r.vault.sections().value(u"trashed"_s).toInt(), trashed + 1);
+    }
+    // An edit never replaces a version the user has not seen, and never loses what was typed.
+    void anEditMeetsANewerVersion()
+    {
+        UiRig r;
+        r.size(360, 720);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        const QString id = editBothWays(r);
+        const auto login = [&] { return r.value(u"edit_form"_s, {{u"id"_s, id}}).value(u"login"_s).toMap(); };
+        QCOMPARE(login().value(u"password"_s), u"newer"_s); // nothing was saved
+        QCOMPARE(login().value(u"username"_s), u"changed there"_s);
+        const auto chosen = [&](const QString& name) { return r.find(name) && r.find(name)->property("checked").toBool(); };
+        QVERIFY(chosen(u"mine-name"_s));
+        QVERIFY(chosen(u"theirs-login.password"_s)); // only they changed it
+        QVERIFY(chosen(u"mine-login.username"_s)); // both did: the user decides
+        QVERIFY(!r.find(u"mine-notes"_s)); // the same on both sides
+        QCOMPARE(r.find(u"theirs-login.username"_s)->property("value").toString(), u"changed there"_s);
+        QVERIFY(!r.find(u"theirs-login.password"_s)->property("value").toString().contains(u"newer"_s));
+        QVERIFY(r.click(r.find(u"theirs-login.username"_s)));
+        QVERIFY(chosen(u"theirs-login.username"_s) && !chosen(u"mine-login.username"_s));
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY(!r.find(u"save"_s));
+        QCOMPARE(login().value(u"password"_s), u"newer"_s);
+        QCOMPARE(login().value(u"username"_s), u"changed there"_s);
+        QCOMPARE(r.value(u"item"_s, {{u"id"_s, id}}).value(u"name"_s), u"Mine"_s);
+
+        // Deleted elsewhere: what was typed becomes a new item.
+        const int before = r.vault.items()->count();
+        const QVariantMap shown = r.value(u"item"_s, {{u"id"_s, id}});
+        QVERIFY(r.click(r.find(u"edit"_s)));
+        QVERIFY(r.type(u"name"_s, u"Still mine"_s));
+        r.vault.run(u"trash"_s, {{u"id"_s, id}, {u"base"_s, shown.value(u"base"_s)}});
+        QTRY_COMPARE(r.vault.items()->count(), before - 1);
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY(r.find(u"gone"_s));
+        QCOMPARE(r.find(u"name"_s)->property("text").toString(), u"Still mine"_s);
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY(!r.find(u"save"_s));
+        QCOMPARE(r.vault.items()->count(), before);
+    }
+    // The question "delete for good?" is about the item as it was shown.
+    void aDeleteQuestionDoesNotOutliveAChange()
+    {
+        UiRig r;
+        r.size(1280, 800);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        const QString id = r.open(u"Example Shop"_s);
+        const auto base = [&] { return r.value(u"item"_s, {{u"id"_s, id}}).value(u"base"_s); };
+        QVERIFY(r.click(r.find({}, u"Move to trash"_s)));
+        QTest::qWait(300);
+        r.vault.run(u"set_favorite"_s, {{u"id"_s, id}, {u"base"_s, base()}, {u"on"_s, true}});
+        QTest::qWait(300);
+        QQuickItem* confirm = nullptr;
+        r.walk(r.window->contentItem(), [&](QQuickItem* i) {
+            if (i->inherits("QQuickAbstractButton") && i->property("text") == u"Move to trash"_s)
+                confirm = i;
+        });
+        QVERIFY(r.click(confirm));
+        QTest::qWait(300);
+        QVERIFY(!r.value(u"item"_s, {{u"id"_s, id}}).value(u"trashed"_s).toBool());
+    }
+    void aProtectedItemShowsNothingUntilThePasswordAndCanThenBeEdited()
+    {
+        UiRig r;
+        r.size(1280, 800);
+        r.vault.start();
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        const QString id = r.open(u"Project board"_s);
+        QVERIFY(!r.find(u"edit"_s) && !r.find(u"passwordRow"_s));
+        QCOMPARE(r.holding(u"board.example.org"_s), QStringList());
+        r.vault.run(u"verify"_s, {{u"id"_s, id}, {u"password"_s, u"demo"_s}});
+        QTRY_VERIFY(r.find(u"passwordRow"_s));
+        QVERIFY(!r.holding(u"board.example.org"_s).isEmpty());
+        QVERIFY(r.click(r.find(u"edit"_s)));
+        QTest::qWait(100);
+        QVERIFY(r.type(u"name"_s, u"Project board 2"_s));
+        QVERIFY(r.click(r.find(u"save"_s)));
+        QTRY_VERIFY(!r.find(u"save"_s));
+        QCOMPARE(r.value(u"item"_s, {{u"id"_s, id}}).value(u"name"_s), u"Project board 2"_s);
+        // Looking at something else closes it again.
+        r.open(u"Example Shop"_s);
+        QVERIFY(r.value(u"item"_s, {{u"id"_s, id}}).value(u"needsReprompt"_s).toBool());
     }
     // A field low on the page must stay in view when the on-screen keyboard takes half the window.
     void focusedFieldStaysVisible()

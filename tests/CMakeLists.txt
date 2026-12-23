@@ -16,7 +16,8 @@ kv_test(ThemeTest)
 kv_test(GuardTest)
 kv_test(ControllerTest)
 kv_test(UiTest editingWorks focusedFieldStaysVisible lockWipesTheScreen themesFollowTheBuild krotriAddressLocksTheForm
-  nothingOfAnAccountSurvives typedPasswordGoesWithALock)
+  nothingOfAnAccountSurvives typedPasswordGoesWithALock anEditMeetsANewerVersion aDeleteQuestionDoesNotOutliveAChange
+  aProtectedItemShowsNothingUntilThePasswordAndCanThenBeEdited)
 # One ctest entry per window size, so they run side by side.
 foreach(row 1280x800-light 1280x800-dark 360x720-light 360x720-dark 720x360-light 800x1280-dark)
   kv_add(UiTest-${row} UiTest everyScreen:${row})

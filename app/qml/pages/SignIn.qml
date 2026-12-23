@@ -69,6 +69,7 @@ FormFlick {
 
     BrandHeader { subtitle: root.selfHosted ? i18n("Sign in to your own vault server") : i18n("Your passwords, only yours to read") }
     Banner { text: Vault.notice; kind: "warning" }
+    Banner { objectName: "remains"; text: Vault.remains ? i18n("The encrypted offline copy of the last account could not be deleted. Delete this folder yourself: %1", Vault.remains) : ""; kind: "error" }
 
     // Hosted build: no approved sign-in for Linux yet, and it says so.
     Column {

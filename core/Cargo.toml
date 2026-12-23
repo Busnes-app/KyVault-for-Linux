@@ -24,6 +24,7 @@ bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev 
 bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "569e77563934bc7ad4a2d685c5bce2ed0e95c398" }
 bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "569e77563934bc7ad4a2d685c5bce2ed0e95c398" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+libc = "0.2"
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "form", "http2", "rustls-no-provider"] }
 rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"

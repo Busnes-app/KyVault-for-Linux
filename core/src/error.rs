@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-/// Stable codes the UI translates. `message` is only shown for `Server`.
+/// Stable codes the UI translates. Nothing a server wrote is ever part of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// No usable connection; the cached vault keeps working.
@@ -26,8 +26,23 @@ pub enum Error {
     KrotriAddress,
     /// The operation was overtaken by a lock or sign-out.
     Superseded,
+    /// The item changed or left since the form was opened. Nothing was sent.
+    Conflict,
+    /// The server's settings for the master password are outside the limits, or contradict themselves.
+    Kdf,
+    /// The answer was larger than any this app needs.
+    TooLarge,
+    /// The server says that this account no longer exists.
+    AccountRemoved,
+    /// The server says that this account was switched off.
+    AccountDisabled,
+    EmailNotVerified,
+    /// The server wants single sign-on instead of a password.
+    SsoRequired,
+    TooManyRequests,
     Invalid(&'static str),
-    Server(String),
+    /// Any other refusal, by its HTTP status.
+    Server(u16),
     Internal(&'static str),
 }
 
@@ -50,6 +65,14 @@ impl Error {
             Error::Reprompt => "reprompt",
             Error::KrotriAddress => "krotri_address",
             Error::Superseded => "superseded",
+            Error::Conflict => "conflict",
+            Error::Kdf => "kdf",
+            Error::TooLarge => "too_large",
+            Error::AccountRemoved => "account_removed",
+            Error::AccountDisabled => "account_disabled",
+            Error::EmailNotVerified => "email_not_verified",
+            Error::SsoRequired => "sso_required",
+            Error::TooManyRequests => "too_many_requests",
             Error::Invalid(_) => "invalid",
             Error::Server(_) => "server",
             Error::Internal(_) => "internal",
@@ -60,7 +83,7 @@ impl Error {
         let mut v = json!({ "code": self.code() });
         match self {
             Error::TwoFactorRequired(p) => v["providers"] = json!(p),
-            Error::Server(m) => v["message"] = json!(m),
+            Error::Server(status) => v["message"] = json!(status.to_string()),
             Error::Invalid(m) | Error::Internal(m) => v["message"] = json!(m),
             _ => {}
         }

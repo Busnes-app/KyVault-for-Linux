@@ -5,7 +5,9 @@
 //! server protocol, the encrypted offline cache, the demo vault and a small C ABI.
 
 #[cfg(not(bitwarden_ensure_non_commercial))]
-compile_error!("build with RUSTFLAGS=\"--cfg bitwarden_ensure_non_commercial\" (see .cargo/config.toml)");
+compile_error!(
+    "build with RUSTFLAGS=\"--cfg bitwarden_ensure_non_commercial\" (see .cargo/config.toml)"
+);
 
 #[cfg(all(feature = "krotri", feature = "loopback-test"))]
 compile_error!("the Krotri build must not contain the loopback test path");

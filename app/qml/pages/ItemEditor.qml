@@ -13,6 +13,8 @@ Item {
     property string error
     property string opened // the form as it was, to tell whether there is anything to discard
     property bool busy: false
+    readonly property bool comparing: diff.theirs !== null
+    property bool gone: false // deleted elsewhere: what was typed can only become a new item
     signal closed()
     signal saved(string id)
 
@@ -22,6 +24,13 @@ Item {
     readonly property var idRows: [["title", i18n("Title")], ["firstName", i18n("First name")], ["middleName", i18n("Middle name")], ["lastName", i18n("Last name")], ["username", i18n("Username")], ["company", i18n("Company")], ["email", i18n("Email")], ["phone", i18n("Phone")], ["address1", i18n("Address")], ["address2", i18n("Address line 2")], ["address3", i18n("Address line 3")], ["city", i18n("Town or city")], ["state", i18n("State or county")], ["postalCode", i18n("Postal code")], ["country", i18n("Country")], ["ssn", i18n("Social security number")], ["passportNumber", i18n("Passport number")], ["licenseNumber", i18n("Licence number")]]
     readonly property var secretRows: ["number", "code", "ssn", "passportNumber", "licenseNumber"]
     readonly property var collections: (Vault.sections.collections || []).filter(c => f && c.organizationId === f.organizationId)
+
+    readonly property var labels: {
+        const l = { "name": i18n("Name"), "notes": i18n("Notes"), "fields": i18n("Custom fields"), "folderId": i18n("Folder"), "collectionIds": i18n("Collections"), "favorite": i18n("Favourite"), "reprompt": i18n("Ask for the master password"), "login.username": i18n("Username"), "login.password": i18n("Password"), "login.totp": i18n("Authenticator key"), "login.uris": i18n("Website") }
+        cardRows.forEach(r => l["card." + r[0]] = r[1])
+        idRows.forEach(r => l["identity." + r[0]] = r[1])
+        return l
+    }
 
     ListModel { id: uris }
     ListModel { id: fields }
@@ -49,6 +58,14 @@ Item {
             f = r.value
             type = f.type
         }
+        fill()
+        opened = JSON.stringify(collect())
+        if (isNew)
+            name.input.forceActiveFocus()
+    }
+    function fill() {
+        uris.clear()
+        fields.clear()
         for (const u of (f.login ? f.login.uris : []))
             uris.append({ uri: u })
         if (uris.count === 0)
@@ -66,9 +83,6 @@ Item {
                 repeater.itemAt(i).text = values[repeater.itemAt(i).key] || ""
         name.text = f.name
         notes.text = f.notes
-        opened = JSON.stringify(collect())
-        if (isNew)
-            name.input.forceActiveFocus()
     }
     function group(repeater) {
         const o = {}
@@ -79,18 +93,46 @@ Item {
     function save() {
         if (busy)
             return
+        if (comparing) {
+            f = diff.merged()
+            opened = JSON.stringify(diff.theirs)
+            diff.theirs = null
+            fill()
+        }
         busy = true
         error = ""
         Vault.run("save", { form: collect() }, r => {
             busy = false
             if (r.ok)
                 saved(r.value.id)
+            else if (r.code === "conflict")
+                compare()
+            else if (r.code === "reprompt")
+                protect.open()
             else
                 error = r.text
         })
     }
+    // Somebody else changed the item. Fetches what is new, then shows both; what was typed stays.
+    function compare() {
+        busy = true
+        Vault.run("sync", { force: true }, () => {
+            busy = false
+            const r = Vault.get("edit_form", { id: itemId })
+            if (r.ok) {
+                diff.mine = collect()
+                diff.before = JSON.parse(opened)
+                diff.theirs = r.value
+                diff.compare()
+            } else if (r.code === "reprompt") {
+                protect.open()
+            } else {
+                gone = true
+            }
+        })
+    }
     function collect() {
-        const out = { id: itemId, type: type, name: name.text, notes: notes.text, favorite: f.favorite, reprompt: f.reprompt, folderId: f.folderId || "", organizationId: f.organizationId || "", collectionIds: f.collectionIds || [], fields: [] }
+        const out = { id: gone ? "" : itemId, base: gone ? "" : f.base || "", type: type, name: name.text, notes: notes.text, favorite: f.favorite, reprompt: f.reprompt, folderId: f.folderId || "", organizationId: f.organizationId || "", collectionIds: f.collectionIds || [], fields: [] }
         for (let i = 0; i < fields.count; ++i)
             out.fields.push({ name: fields.get(i).name, value: fields.get(i).value, type: fields.get(i).kind })
         if (type === "login") {
@@ -118,14 +160,24 @@ Item {
             spacing: 4
             KvIconButton { iconName: "x"; text: i18n("Cancel"); onClicked: root.leave() }
             KvText { Layout.fillWidth: true; text: root.isNew ? i18n("New item") : i18n("Edit item"); color: Theme.inkStrong; font.pixelSize: 20; font.weight: Font.DemiBold; elide: Text.ElideRight; wrapMode: Text.NoWrap; Accessible.role: Accessible.Heading }
-            KvButton { objectName: "save"; text: root.busy ? i18n("Saving…") : i18n("Save"); enabled: !root.busy; onClicked: root.save() }
+            KvButton { objectName: "save"; text: root.busy ? i18n("Saving…") : root.gone ? i18n("Save as new") : i18n("Save"); enabled: !root.busy; onClicked: root.save() }
         }
         FormFlick {
+            visible: root.comparing
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            maxWidth: 640
+            margin: 16
+            VersionDiff { id: diff; objectName: "diff"; width: parent.width; labels: root.labels }
+        }
+        FormFlick {
+            visible: !root.comparing
             Layout.fillWidth: true
             Layout.fillHeight: true
             maxWidth: 640
             margin: 16
             Banner { text: root.error; kind: "error" }
+            Banner { objectName: "gone"; text: root.gone ? i18n("This item was deleted elsewhere, or you may no longer change it. What you typed is still here, and you can save it as a new item.") : ""; kind: "warning" }
             KvCombo {
                 visible: root.isNew
                 width: parent.width
@@ -236,6 +288,19 @@ Item {
             }
             KvSwitch { width: parent.width; text: i18n("Favourite"); checked: root.f !== null && root.f.favorite; onToggled: root.set("favorite", checked) }
             KvSwitch { width: parent.width; text: i18n("Ask for the master password before showing this item"); checked: root.f !== null && root.f.reprompt; onToggled: root.set("reprompt", checked) }
+        }
+    }
+    KvDialog {
+        id: protect
+        title: i18n("Master password")
+        text: i18n("This item is protected. Enter your master password to go on.")
+        ask: true
+        askSecret: true
+        label: i18n("Master password")
+        action: i18n("Continue")
+        onConfirmed: {
+            busy = true
+            Vault.run("verify", { id: root.itemId, password: value }, r => { busy = false; if (r.ok) { close(); root.compare() } else error = i18n("That master password is not right.") })
         }
     }
     KvDialog { id: discard; title: i18n("Discard changes?"); text: i18n("What you entered here will be lost."); action: i18n("Discard"); danger: true; onConfirmed: { close(); root.closed() } }

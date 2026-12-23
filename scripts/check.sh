@@ -13,9 +13,10 @@ if [[ "$part" == all || "$part" == core ]]; then
   (cd core
     if cargo tree --locked -e normal,build --prefix none | grep -iE 'commercial|bitwarden_license'; then
       echo "Bitwarden-Licensed code is in the dependency tree" >&2; exit 1; fi
+    cargo fmt --check
     cargo clippy --locked --all-targets --features loopback-test -- -D warnings
     cargo test --locked --test network --test vectors --test items --test offline
-    cargo test --locked --features loopback-test --test account
+    cargo test --locked --features loopback-test --test account --test sync
     cargo clippy --locked --all-targets --features krotri -- -D warnings
     cargo test --locked --features krotri --test network --test offline
     # The loopback test path must be impossible to build into the Krotri app.
