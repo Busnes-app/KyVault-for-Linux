@@ -9,6 +9,7 @@ class FakeStore : public SecretStore
 public:
     void read(std::function<void(Result, const QByteArray&)> done) override
     {
+        ++reads;
         if (silent)
             return;
         done(!available ? Result::Unavailable : value.isEmpty() ? Result::NotFound : Result::Ok, value);
@@ -29,6 +30,7 @@ public:
             done(available ? Result::Ok : Result::Unavailable);
         });
     }
+    void giveUp() override { ++givenUp; }
     // Ends what is held, the newest first: a keyring promises no order.
     void finishNewestFirst()
     {
@@ -42,6 +44,7 @@ public:
     bool available = true;
     bool silent = false; // a keyring prompt nobody answers
     bool hold = false; // changes wait in `held`
+    int reads = 0, givenUp = 0;
     std::vector<std::function<void()>> held;
 
 private:
