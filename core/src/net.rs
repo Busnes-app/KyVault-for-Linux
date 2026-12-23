@@ -33,6 +33,9 @@ pub struct Session {
     pub user_id: String,
     #[serde(default)]
     pub cache_version: u64,
+    /// The server ended it: the copy stays, and opens only after a new sign-in.
+    #[serde(default)]
+    pub ended: bool,
     #[serde(default)]
     pub two_factor_remember: Option<String>,
     #[serde(skip)]
@@ -218,6 +221,7 @@ impl Http {
             cache_key: crate::cache::new_key(),
             user_id: String::new(),
             cache_version: 0,
+            ended: false,
             two_factor_remember: text("TwoFactorToken"),
         })
     }
@@ -253,6 +257,9 @@ impl Http {
         let (status, body) = self
             .send(self.0.post(url).form(&form), ANSWER_LIMIT)
             .await?;
+        if known_error(status, &body) == Some(Error::AccountDisabled) {
+            return Err(Error::AccountDisabled);
+        }
         if status == StatusCode::UNAUTHORIZED
             || (status == StatusCode::BAD_REQUEST
                 && body.get("error").and_then(Value::as_str) == Some("invalid_grant"))
@@ -329,7 +336,9 @@ fn known_error(status: StatusCode, body: &Value) -> Option<Error> {
     let text = server_text(body)?.to_lowercase();
     [
         ("password is incorrect", Error::WrongPassword),
-        ("has been disabled", Error::AccountDisabled),
+        // Not an organisation, which may be suspended while the account goes on.
+        ("user has been disabled", Error::AccountDisabled),
+        ("account has been disabled", Error::AccountDisabled),
         ("verify your email", Error::EmailNotVerified),
         ("sso sign-in is required", Error::SsoRequired),
         ("copy of this cipher is out of date", Error::Conflict),
