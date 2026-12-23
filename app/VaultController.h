@@ -29,6 +29,7 @@ class VaultController : public QObject
     Q_PROPERTY(bool unconfirmed READ unconfirmed NOTIFY statusChanged) // locked, and the server is asked before the copy opens
     Q_PROPERTY(bool settling READ settling NOTIFY statusChanged) // locked, but work with keys has not ended yet
     Q_PROPERTY(QString remains READ remains NOTIFY statusChanged) // the folder with a copy that could not be deleted
+    Q_PROPERTY(bool keyringRemains READ keyringRemains NOTIFY statusChanged) // signed out, but the keyring kept its entry
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
     Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
@@ -54,6 +55,7 @@ public:
     bool unconfirmed() const { return m_status.value(QLatin1String("unconfirmed")).toBool(); }
     bool settling() const { return m_status.value(QLatin1String("settling")).toBool(); }
     QString remains() const { return m_status.value(QLatin1String("copyRemains")).toBool() ? m_dataDir : QString(); }
+    bool keyringRemains() const { return m_keyring.stored() && !m_keyring.busy() && phase() == QLatin1String("signed_out"); }
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
     bool offline() const { return m_offline; }
     bool syncing() const { return m_syncing; }
@@ -102,6 +104,7 @@ private:
     void storeSession();
     void finishStart();
     void dropCopy();
+    void removeSession();
 
     CoreClient m_core;
     SecretStore* m_store; // only read here; every change goes through m_keyring

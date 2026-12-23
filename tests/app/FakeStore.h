@@ -24,7 +24,8 @@ public:
     void remove(std::function<void(Result)> done) override
     {
         change([this, done] {
-            value.clear();
+            if (available)
+                value.clear();
             done(available ? Result::Ok : Result::Unavailable);
         });
     }

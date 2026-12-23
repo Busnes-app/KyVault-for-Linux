@@ -195,7 +195,7 @@ private Q_SLOTS:
         const auto tell = [&](const QString& name) { return [&told, name](SecretStore::Result) { told << name; }; };
         store.hold = true;
         queue.write("first", tell(u"first"_s));
-        queue.remove();
+        queue.remove(tell(u"removed"_s));
         queue.write("second", tell(u"second"_s));
         queue.write("third", tell(u"third"_s));
         QCOMPARE(store.held.size(), 1u); // one at a time, or the order is the keyring's
@@ -204,18 +204,45 @@ private Q_SLOTS:
         QCOMPARE(told, QStringList{u"third"_s}); // nobody acts on an entry that is not there any more
 
         queue.write("fourth", tell(u"fourth"_s));
-        queue.remove();
+        queue.remove(tell(u"removed"_s));
         store.finishNewestFirst();
         QCOMPARE(store.value, QByteArray());
-        QCOMPARE(told, QStringList{u"third"_s});
+        QCOMPARE(told, (QStringList{u"third"_s, u"removed"_s}));
+        QVERIFY(!queue.stored());
         store.available = false;
         queue.write("fifth", tell(u"fifth"_s));
         store.finishNewestFirst();
-        QCOMPARE(told, (QStringList{u"third"_s, u"fifth"_s})); // a failure is told too, and the next one is made
+        QCOMPARE(told.last(), u"fifth"_s); // a failure is told too, and the next one is made
+        QVERIFY(!queue.stored());
         store.available = true;
         queue.write("sixth", tell(u"sixth"_s));
         store.finishNewestFirst();
         QCOMPARE(store.value, QByteArray("sixth"));
+        QVERIFY(queue.stored());
+    }
+    void anEntryTheKeyringKeepsIsReported()
+    {
+        Rig r;
+        r.store.value = "{\"nonsense\":1}";
+        r.vault.start();
+        r.store.available = false; // after it was read, before it is removed
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        QVERIFY(!r.store.value.isEmpty());
+        QVERIFY(r.vault.keyringRemains());
+
+        r.store.available = true;
+        VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        again.start();
+        QTRY_COMPARE(again.phase(), u"signed_out"_s);
+        QVERIFY(r.store.value.isEmpty()); // tried again
+        QVERIFY(!again.keyringRemains());
+
+        Rig none; // a computer without a keyring has nothing to delete
+        none.store.available = false;
+        none.demo();
+        none.vault.run(u"sign_out"_s, {});
+        QCOMPARE(none.vault.phase(), u"signed_out"_s);
+        QVERIFY(!none.vault.keyringRemains());
     }
     // A folder that cannot be trusted just now says nothing about the copy in it.
     void aCopyOutOfReachIsKept()
