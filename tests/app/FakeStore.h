@@ -1,6 +1,8 @@
 #pragma once
 #include "SecretStore.h"
 
+#include <vector>
+
 // Stands in for the desktop keyring. No test may touch the real one.
 class FakeStore : public SecretStore
 {
@@ -13,16 +15,40 @@ public:
     }
     void write(const QByteArray& v, std::function<void(Result)> done) override
     {
-        if (available)
-            value = v;
-        done(available ? Result::Ok : Result::Unavailable);
+        change([this, v, done] {
+            if (available)
+                value = v;
+            done(available ? Result::Ok : Result::Unavailable);
+        });
     }
     void remove(std::function<void(Result)> done) override
     {
-        value.clear();
-        done(available ? Result::Ok : Result::Unavailable);
+        change([this, done] {
+            value.clear();
+            done(available ? Result::Ok : Result::Unavailable);
+        });
+    }
+    // Ends what is held, the newest first: a keyring promises no order.
+    void finishNewestFirst()
+    {
+        while (!held.empty()) {
+            const auto now = held.back();
+            held.pop_back();
+            now();
+        }
     }
     QByteArray value;
     bool available = true;
     bool silent = false; // a keyring prompt nobody answers
+    bool hold = false; // changes wait in `held`
+    std::vector<std::function<void()>> held;
+
+private:
+    void change(std::function<void()> now)
+    {
+        if (hold)
+            held.push_back(std::move(now));
+        else
+            now();
+    }
 };

@@ -1,6 +1,7 @@
 // The controller over the real core, on demo data and with a fake keyring.
 #include "Brand.h"
 #include "FakeStore.h"
+#include "KeyringQueue.h"
 #include "VaultController.h"
 
 #include <QClipboard>
@@ -184,6 +185,61 @@ private Q_SLOTS:
         r.store.value = "{\"nonsense\":1}";
         r.vault.start();
         QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        QVERIFY(r.store.value.isEmpty());
+    }
+    void keyringChangesKeepTheirOrder()
+    {
+        FakeStore store;
+        KeyringQueue queue(&store);
+        QStringList told;
+        const auto tell = [&](const QString& name) { return [&told, name](SecretStore::Result) { told << name; }; };
+        store.hold = true;
+        queue.write("first", tell(u"first"_s));
+        queue.remove();
+        queue.write("second", tell(u"second"_s));
+        queue.write("third", tell(u"third"_s));
+        QCOMPARE(store.held.size(), 1u); // one at a time, or the order is the keyring's
+        store.finishNewestFirst();
+        QCOMPARE(store.value, QByteArray("third"));
+        QCOMPARE(told, QStringList{u"third"_s}); // nobody acts on an entry that is not there any more
+
+        queue.write("fourth", tell(u"fourth"_s));
+        queue.remove();
+        store.finishNewestFirst();
+        QCOMPARE(store.value, QByteArray());
+        QCOMPARE(told, QStringList{u"third"_s});
+        store.available = false;
+        queue.write("fifth", tell(u"fifth"_s));
+        store.finishNewestFirst();
+        QCOMPARE(told, (QStringList{u"third"_s, u"fifth"_s})); // a failure is told too, and the next one is made
+        store.available = true;
+        queue.write("sixth", tell(u"sixth"_s));
+        store.finishNewestFirst();
+        QCOMPARE(store.value, QByteArray("sixth"));
+    }
+    // A folder that cannot be trusted just now says nothing about the copy in it.
+    void aCopyOutOfReachIsKept()
+    {
+        Rig r;
+        const QString data = r.dir.filePath(u"data"_s), file = data + u"/vault.cache"_s;
+        QVERIFY(QDir().mkpath(data));
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("sealed") > 0);
+        f.close();
+        QVERIFY(QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner));
+        const QByteArray entry = R"({"server":"https://vault.example.org/","email":"a@example.org","device_id":"d","refresh_token":"r","cache_key":"k","user_id":"u","cache_version":1})";
+        r.store.value = entry;
+        const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        QVERIFY(QFile::setPermissions(r.dir.path(), all | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther));
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        QCOMPARE(r.store.value, entry);
+        QVERIFY(QFile::exists(file));
+        // In reach again, this one does not open with its key: of no use, and deleted.
+        QVERIFY(QFile::setPermissions(r.dir.path(), all));
+        VaultController again(data, &r.store, &r.settings);
+        again.start();
+        QTRY_VERIFY(!QFile::exists(file));
         QVERIFY(r.store.value.isEmpty());
     }
     // A copy whose key is gone is of no use. One whose keyring only does not answer is still wanted.
