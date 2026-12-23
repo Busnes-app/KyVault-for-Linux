@@ -24,10 +24,17 @@ pub async fn unlock_client(data: &VaultData, password: &str) -> Result<Client> {
         },
         upgrade_token: None,
     };
-    Box::pin(crypto.initialize_user_crypto(request)).await.map_err(|_| Error::WrongPassword)?;
+    Box::pin(crypto.initialize_user_crypto(request))
+        .await
+        .map_err(|_| Error::WrongPassword)?;
     if !data.org_keys.is_empty() {
-        let req = InitOrgCryptoRequest { organization_keys: data.org_keys.clone() };
-        crypto.initialize_org_crypto(req).await.map_err(|_| Error::Internal("organisation keys"))?;
+        let req = InitOrgCryptoRequest {
+            organization_keys: data.org_keys.clone(),
+        };
+        crypto
+            .initialize_org_crypto(req)
+            .await
+            .map_err(|_| Error::Internal("organisation keys"))?;
     }
     Ok(client)
 }

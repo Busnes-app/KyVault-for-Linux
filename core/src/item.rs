@@ -2,8 +2,8 @@
 //! `detail`; the UI asks for each one by name through `secret`.
 
 use bitwarden_vault::{
-    CardView, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, IdentityView, LoginUriView,
-    LoginView, PasswordHistoryView, SecureNoteType, SecureNoteView,
+    CardView, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, IdentityView,
+    LoginUriView, LoginView, PasswordHistoryView, SecureNoteType, SecureNoteView,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -13,9 +13,24 @@ use crate::error::{Error, Result};
 const HISTORY_LIMIT: usize = 5;
 
 pub const IDENTITY_FIELDS: [&str; 18] = [
-    "title", "firstName", "middleName", "lastName", "username", "company", "ssn", "passportNumber",
-    "licenseNumber", "email", "phone", "address1", "address2", "address3", "city", "state",
-    "postalCode", "country",
+    "title",
+    "firstName",
+    "middleName",
+    "lastName",
+    "username",
+    "company",
+    "ssn",
+    "passportNumber",
+    "licenseNumber",
+    "email",
+    "phone",
+    "address1",
+    "address2",
+    "address3",
+    "city",
+    "state",
+    "postalCode",
+    "country",
 ];
 const IDENTITY_SECRETS: [&str; 3] = ["ssn", "passportNumber", "licenseNumber"];
 
@@ -72,12 +87,24 @@ fn filled(s: &Option<String>) -> Option<&str> {
 
 /// Host of the first web address, used as a subtitle and search term. No icon is ever fetched.
 fn host(uri: &str) -> String {
-    let full = if uri.contains("://") { uri.to_string() } else { format!("https://{uri}") };
-    url::Url::parse(&full).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+    let full = if uri.contains("://") {
+        uri.to_string()
+    } else {
+        format!("https://{uri}")
+    };
+    url::Url::parse(&full)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 pub fn summary(v: &CipherView) -> Value {
-    let uris = || v.login.iter().flat_map(|l| l.uris.iter().flatten()).filter_map(|u| u.uri.as_deref());
+    let uris = || {
+        v.login
+            .iter()
+            .flat_map(|l| l.uris.iter().flatten())
+            .filter_map(|u| u.uri.as_deref())
+    };
     let subtitle = match v.r#type {
         CipherType::Login => v
             .login
@@ -90,7 +117,11 @@ pub fn summary(v: &CipherView) -> Value {
             .identity
             .as_ref()
             .map(|i| {
-                [filled(&i.first_name), filled(&i.last_name)].into_iter().flatten().collect::<Vec<_>>().join(" ")
+                [filled(&i.first_name), filled(&i.last_name)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
             })
             .unwrap_or_default(),
         _ => String::new(),
@@ -127,8 +158,17 @@ fn card_subtitle(c: &CardView) -> String {
 
 /// Text searched by the list: name, subtitle, notes of non-reprompt items, and web addresses.
 pub fn search_text(v: &CipherView) -> String {
-    let mut t = format!("{}\n{}", v.name, summary(v)["subtitle"].as_str().unwrap_or_default());
-    for u in v.login.iter().flat_map(|l| l.uris.iter().flatten()).filter_map(|u| u.uri.as_deref()) {
+    let mut t = format!(
+        "{}\n{}",
+        v.name,
+        summary(v)["subtitle"].as_str().unwrap_or_default()
+    );
+    for u in v
+        .login
+        .iter()
+        .flat_map(|l| l.uris.iter().flatten())
+        .filter_map(|u| u.uri.as_deref())
+    {
         t.push('\n');
         t.push_str(u);
     }
@@ -147,21 +187,46 @@ pub fn detail(v: &CipherView, granted: bool) -> Value {
     let m = d.as_object_mut().expect("summary is an object");
     m.insert("editable".into(), json!(v.edit && v.deleted_date.is_none()));
     m.insert("viewPassword".into(), json!(v.view_password));
-    m.insert("needsReprompt".into(), json!(v.reprompt == CipherRepromptType::Password && !granted));
+    m.insert(
+        "needsReprompt".into(),
+        json!(v.reprompt == CipherRepromptType::Password && !granted),
+    );
     m.insert("created".into(), json!(v.creation_date));
     m.insert("updated".into(), json!(v.revision_date));
-    m.insert("attachments".into(), json!(v.attachments.as_ref().map_or(0, Vec::len)));
+    m.insert(
+        "attachments".into(),
+        json!(v.attachments.as_ref().map_or(0, Vec::len)),
+    );
     let notes_visible = granted || v.reprompt != CipherRepromptType::Password;
-    m.insert("notes".into(), json!(if notes_visible { v.notes.as_deref().unwrap_or_default() } else { "" }));
+    m.insert(
+        "notes".into(),
+        json!(if notes_visible {
+            v.notes.as_deref().unwrap_or_default()
+        } else {
+            ""
+        }),
+    );
     if let Some(l) = &v.login {
         m.insert("username".into(), json!(l.username));
         m.insert(
             "uris".into(),
-            json!(l.uris.iter().flatten().filter_map(|u| u.uri.clone()).collect::<Vec<_>>()),
+            json!(
+                l.uris
+                    .iter()
+                    .flatten()
+                    .filter_map(|u| u.uri.clone())
+                    .collect::<Vec<_>>()
+            ),
         );
-        m.insert("passkeys".into(), json!(l.fido2_credentials.as_ref().map_or(0, Vec::len)));
+        m.insert(
+            "passkeys".into(),
+            json!(l.fido2_credentials.as_ref().map_or(0, Vec::len)),
+        );
         m.insert("passwordUpdated".into(), json!(l.password_revision_date));
-        m.insert("historyCount".into(), json!(v.password_history.as_ref().map_or(0, Vec::len)));
+        m.insert(
+            "historyCount".into(),
+            json!(v.password_history.as_ref().map_or(0, Vec::len)),
+        );
     }
     if let Some(c) = &v.card {
         m.insert(
@@ -183,7 +248,10 @@ pub fn detail(v: &CipherView, granted: bool) -> Value {
         m.insert("identity".into(), json!(rows));
     }
     if let Some(k) = &v.ssh_key {
-        m.insert("sshKey".into(), json!({ "publicKey": k.public_key, "fingerprint": k.fingerprint }));
+        m.insert(
+            "sshKey".into(),
+            json!({ "publicKey": k.public_key, "fingerprint": k.fingerprint }),
+        );
     }
     let fields: Vec<Value> = v
         .fields
@@ -202,17 +270,29 @@ pub fn detail(v: &CipherView, granted: bool) -> Value {
 /// One secret by name: `password`, `number`, `code`, an identity field, `privateKey`,
 /// `field:<index>` or `history:<index>`.
 pub fn secret(v: &CipherView, name: &str) -> Result<String> {
-    if matches!(name, "password" | "totp") || name.starts_with("history:") || name.starts_with("field:") {
+    if matches!(name, "password" | "totp")
+        || name.starts_with("history:")
+        || name.starts_with("field:")
+    {
         // Organisation members may be allowed to use but not see a password.
         if !v.view_password {
             return Err(Error::ReadOnly);
         }
     }
-    let index = |prefix: &str| name.strip_prefix(prefix).and_then(|i| i.parse::<usize>().ok());
+    let index = |prefix: &str| {
+        name.strip_prefix(prefix)
+            .and_then(|i| i.parse::<usize>().ok())
+    };
     let value = if let Some(i) = index("field:") {
-        v.fields.as_ref().and_then(|f| f.get(i)).and_then(|f| f.value.clone())
+        v.fields
+            .as_ref()
+            .and_then(|f| f.get(i))
+            .and_then(|f| f.value.clone())
     } else if let Some(i) = index("history:") {
-        v.password_history.as_ref().and_then(|h| h.get(i)).map(|h| h.password.clone())
+        v.password_history
+            .as_ref()
+            .and_then(|h| h.get(i))
+            .map(|h| h.password.clone())
     } else {
         match name {
             "username" => v.login.as_ref().and_then(|l| l.username.clone()),
@@ -223,7 +303,11 @@ pub fn secret(v: &CipherView, name: &str) -> Result<String> {
                 .card
                 .clone()
                 .and_then(|mut c| card_slot(&mut c, name).and_then(|s| s.take()))
-                .or_else(|| v.identity.clone().and_then(|mut i| identity_slot(&mut i, name).and_then(|s| s.take()))),
+                .or_else(|| {
+                    v.identity
+                        .clone()
+                        .and_then(|mut i| identity_slot(&mut i, name).and_then(|s| s.take()))
+                }),
         }
     };
     value.filter(|s| !s.is_empty()).ok_or(Error::NotFound)
@@ -256,15 +340,36 @@ pub fn form(v: &CipherView) -> Value {
     }
     if let Some(mut c) = v.card.clone() {
         let mut o = Map::new();
-        for n in ["cardholderName", "brand", "number", "expMonth", "expYear", "code"] {
-            o.insert(n.into(), json!(card_slot(&mut c, n).and_then(|s| s.take()).unwrap_or_default()));
+        for n in [
+            "cardholderName",
+            "brand",
+            "number",
+            "expMonth",
+            "expYear",
+            "code",
+        ] {
+            o.insert(
+                n.into(),
+                json!(
+                    card_slot(&mut c, n)
+                        .and_then(|s| s.take())
+                        .unwrap_or_default()
+                ),
+            );
         }
         m.insert("card".into(), Value::Object(o));
     }
     if let Some(mut i) = v.identity.clone() {
         let mut o = Map::new();
         for n in IDENTITY_FIELDS {
-            o.insert(n.into(), json!(identity_slot(&mut i, n).and_then(|s| s.take()).unwrap_or_default()));
+            o.insert(
+                n.into(),
+                json!(
+                    identity_slot(&mut i, n)
+                        .and_then(|s| s.take())
+                        .unwrap_or_default()
+                ),
+            );
         }
         m.insert("identity".into(), Value::Object(o));
     }
@@ -299,14 +404,36 @@ pub fn blank(kind: &str, now: DateTime<Utc>) -> Result<CipherView> {
             fido2_credentials: None,
         }),
         identity: (r#type == CipherType::Identity).then(|| IdentityView {
-            title: None, first_name: None, middle_name: None, last_name: None, address1: None, address2: None,
-            address3: None, city: None, state: None, postal_code: None, country: None, company: None, email: None,
-            phone: None, ssn: None, username: None, passport_number: None, license_number: None,
+            title: None,
+            first_name: None,
+            middle_name: None,
+            last_name: None,
+            address1: None,
+            address2: None,
+            address3: None,
+            city: None,
+            state: None,
+            postal_code: None,
+            country: None,
+            company: None,
+            email: None,
+            phone: None,
+            ssn: None,
+            username: None,
+            passport_number: None,
+            license_number: None,
         }),
         card: (r#type == CipherType::Card).then(|| CardView {
-            cardholder_name: None, exp_month: None, exp_year: None, code: None, brand: None, number: None,
+            cardholder_name: None,
+            exp_month: None,
+            exp_year: None,
+            code: None,
+            brand: None,
+            number: None,
         }),
-        secure_note: (r#type == CipherType::SecureNote).then_some(SecureNoteView { r#type: SecureNoteType::Generic }),
+        secure_note: (r#type == CipherType::SecureNote).then_some(SecureNoteView {
+            r#type: SecureNoteType::Generic,
+        }),
         ssh_key: None,
         bank_account: None,
         drivers_license: None,
@@ -348,10 +475,18 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
         v.favorite = b;
     }
     if let Some(b) = f.get("reprompt").and_then(Value::as_bool) {
-        v.reprompt = if b { CipherRepromptType::Password } else { CipherRepromptType::None };
+        v.reprompt = if b {
+            CipherRepromptType::Password
+        } else {
+            CipherRepromptType::None
+        };
     }
     if let Some(id) = text(f, "folderId") {
-        v.folder_id = if id.is_empty() { None } else { Some(id.parse().map_err(|_| Error::Invalid("folder"))?) };
+        v.folder_id = if id.is_empty() {
+            None
+        } else {
+            Some(id.parse().map_err(|_| Error::Invalid("folder"))?)
+        };
     }
     if let (Some(l), Some(n)) = (v.login.as_mut(), f.get("login")) {
         if let Some(u) = text(n, "username") {
@@ -362,10 +497,15 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
             if !t.is_empty() {
                 // The SDK drops characters it does not know, which would turn a typo into a wrong code.
                 let uri = t.contains("://");
-                if !uri && !t.chars().all(|c| c.is_ascii_alphabetic() || ('2'..='7').contains(&c) || " -=".contains(c)) {
+                if !uri
+                    && !t.chars().all(|c| {
+                        c.is_ascii_alphabetic() || ('2'..='7').contains(&c) || " -=".contains(c)
+                    })
+                {
                     return Err(Error::Invalid("totp"));
                 }
-                bitwarden_vault::generate_totp(t.clone(), None).map_err(|_| Error::Invalid("totp"))?;
+                bitwarden_vault::generate_totp(t.clone(), None)
+                    .map_err(|_| Error::Invalid("totp"))?;
             }
             l.totp = some(t);
         }
@@ -374,7 +514,13 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
             if new != l.password {
                 if let Some(old) = l.password.take().filter(|_| v.id.is_some()) {
                     let h = v.password_history.get_or_insert_default();
-                    h.insert(0, PasswordHistoryView { password: old, last_used_date: now });
+                    h.insert(
+                        0,
+                        PasswordHistoryView {
+                            password: old,
+                            last_used_date: now,
+                        },
+                    );
                     h.truncate(HISTORY_LIMIT);
                     l.password_revision_date = Some(now);
                 }
@@ -390,7 +536,10 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
                 .filter(|u| !u.is_empty())
                 .map(|u| LoginUriView {
                     uri: Some(u.to_owned()),
-                    r#match: old.iter().find(|o| o.uri.as_deref() == Some(u)).and_then(|o| o.r#match),
+                    r#match: old
+                        .iter()
+                        .find(|o| o.uri.as_deref() == Some(u))
+                        .and_then(|o| o.r#match),
                     uri_checksum: None,
                 })
                 .collect();
@@ -404,7 +553,10 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
             }
         }
     }
-    if let (Some(i), Some(n)) = (v.identity.as_mut(), f.get("identity").and_then(Value::as_object)) {
+    if let (Some(i), Some(n)) = (
+        v.identity.as_mut(),
+        f.get("identity").and_then(Value::as_object),
+    ) {
         for (k, val) in n {
             if let (Some(slot), Some(s)) = (identity_slot(i, k), val.as_str()) {
                 *slot = some(s.trim().to_owned());
@@ -418,12 +570,18 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
             .filter_map(|n| {
                 let name = text(n, "name").unwrap_or_default();
                 let value = text(n, "value").unwrap_or_default();
-                let kind = n.get("type").and_then(Value::as_u64).and_then(|t| u8::try_from(t).ok())?;
+                let kind = n
+                    .get("type")
+                    .and_then(Value::as_u64)
+                    .and_then(|t| u8::try_from(t).ok())?;
                 let r#type = FieldType::try_from(kind).ok()?;
                 let linked_id = old
                     .iter()
-                    .find(|o| o.r#type == FieldType::Linked && r#type == FieldType::Linked
-                        && o.name.as_deref().unwrap_or_default() == name)
+                    .find(|o| {
+                        o.r#type == FieldType::Linked
+                            && r#type == FieldType::Linked
+                            && o.name.as_deref().unwrap_or_default() == name
+                    })
                     .and_then(|o| o.linked_id);
                 (!name.is_empty() || !value.is_empty()).then(|| FieldView {
                     name: some(name),

@@ -12,7 +12,9 @@ use bitwarden_core::{
         MasterPasswordUnlockData, account_cryptographic_state::WrappedAccountCryptographicState,
     },
 };
-use bitwarden_crypto::{Kdf, PublicKey, SymmetricCryptoKey, SymmetricKeyAlgorithm, UnsignedSharedKey};
+use bitwarden_crypto::{
+    Kdf, PublicKey, SymmetricCryptoKey, SymmetricKeyAlgorithm, UnsignedSharedKey,
+};
 use bitwarden_vault::{Folder, FolderView, VaultClientExt};
 use chrono::Utc;
 use serde_json::json;
@@ -34,7 +36,9 @@ fn int<E>(_: E) -> Error {
 }
 
 pub async fn create() -> Result<(VaultData, Client)> {
-    let kdf = Kdf::PBKDF2 { iterations: NonZeroU32::new(5000).ok_or(Error::Internal("demo"))? };
+    let kdf = Kdf::PBKDF2 {
+        iterations: NonZeroU32::new(5000).ok_or(Error::Internal("demo"))?,
+    };
     let keys = Client::new(None)
         .auth()
         .make_register_keys(EMAIL.into(), PASSWORD.into(), kdf.clone())
@@ -56,9 +60,14 @@ pub async fn create() -> Result<(VaultData, Client)> {
             salt: EMAIL.into(),
             contained_key_id: None,
         },
-        account_keys: WrappedAccountCryptographicState::V1 { private_key: keys.keys.private },
+        account_keys: WrappedAccountCryptographicState::V1 {
+            private_key: keys.keys.private,
+        },
         org_keys: HashMap::from([(org, shared)]),
-        organizations: vec![Organization { id: org, name: "Sample Family".into() }],
+        organizations: vec![Organization {
+            id: org,
+            name: "Sample Family".into(),
+        }],
         folders: vec![],
         collections: vec![],
         ciphers: vec![],
@@ -70,7 +79,11 @@ pub async fn create() -> Result<(VaultData, Client)> {
     let mut folder_ids = Vec::new();
     for name in ["Home", "Work"] {
         let id = Uuid::new_v4().to_string();
-        let view = FolderView { id: Some(id.parse().map_err(int)?), name: name.into(), revision_date: Utc::now() };
+        let view = FolderView {
+            id: Some(id.parse().map_err(int)?),
+            name: name.into(),
+            revision_date: Utc::now(),
+        };
         let folder: Folder = client.vault().folders().encrypt(view).map_err(int)?;
         data.folders.push(folder);
         folder_ids.push(id);
@@ -87,7 +100,11 @@ pub async fn create() -> Result<(VaultData, Client)> {
         r#type: CollectionType::SharedCollection,
         has_enabled_access_rule: None,
     };
-    data.collections = client.vault().collections().encrypt_list(vec![view]).map_err(int)? as Vec<Collection>;
+    data.collections = client
+        .vault()
+        .collections()
+        .encrypt_list(vec![view])
+        .map_err(int)? as Vec<Collection>;
 
     let (home, work) = (&folder_ids[0], &folder_ids[1]);
     let samples = [
@@ -122,7 +139,15 @@ pub async fn create() -> Result<(VaultData, Client)> {
             v.organization_id = Some(org);
             v.collection_ids = vec![collection.parse().map_err(int)?];
         }
-        data.ciphers.push(client.vault().ciphers().encrypt(v).await.map_err(int)?.cipher);
+        data.ciphers.push(
+            client
+                .vault()
+                .ciphers()
+                .encrypt(v)
+                .await
+                .map_err(int)?
+                .cipher,
+        );
     }
     Ok((data, client))
 }
