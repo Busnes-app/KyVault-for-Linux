@@ -76,6 +76,7 @@ FormFlick {
 
     BrandHeader { subtitle: root.selfHosted ? i18n("Sign in to your own vault server") : i18n("Your passwords, only yours to read") }
     Banner { objectName: "ended"; text: root.ended ? i18n("The server ended this session. It does not say why: it may have expired, the master password may have changed, or the account may be switched off or removed. Sign in again to open your vault. The encrypted offline copy stays on this device until you sign out.") : ""; kind: "warning" }
+    Banner { objectName: "dropped"; text: Vault.dropped ? i18n("The offline copy on this device could not be opened any more, so it was deleted. Your items are on the server. Sign in to get them again.") : ""; kind: "warning" }
     Banner { objectName: "remains"; text: Vault.remains ? i18n("The encrypted offline copy of the last account could not be deleted. Delete this folder yourself: %1", Vault.remains) : ""; kind: "error" }
     Banner { objectName: "keyringRemains"; text: Vault.keyringRemains ? i18n("The keyring did not delete the entry of the last account. The app tries again at the next start. You can also delete the entry for %1 in your keyring app.", "com.kysecurity.vault") : ""; kind: "error" }
 

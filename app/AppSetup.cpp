@@ -7,6 +7,9 @@
 #include "VaultController.h"
 
 #include <KLocalizedQmlContext>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -42,4 +45,19 @@ void setupEngine(QQmlApplicationEngine& engine, VaultController& vault, Theme& t
                     {QStringLiteral("privacy"), QStringLiteral(KY_BRAND_PRIVACY_URL)},
                     {QStringLiteral("source"), QStringLiteral(KYVAULT_SOURCE_URL)},
                     {QStringLiteral("version"), QStringLiteral(KYVAULT_VERSION)}});
+}
+
+Running raiseRunningApp(const QByteArray& token)
+{
+    const QString name = QGuiApplication::desktopFileName();
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected() || !bus.interface()->isServiceRegistered(name).value())
+        return Running::No;
+    QVariantMap platform;
+    if (!token.isEmpty())
+        platform = {{QStringLiteral("activation-token"), token}, {QStringLiteral("desktop-startup-id"), token}};
+    auto call = QDBusMessage::createMethodCall(name, u'/' + QString(name).replace(u'.', u'/'), QStringLiteral("org.freedesktop.Application"), QStringLiteral("Activate"));
+    call << platform;
+    call.setAutoStartService(false);
+    return bus.call(call, QDBus::Block, 3000).type() == QDBusMessage::ReplyMessage ? Running::Raised : Running::Silent;
 }
