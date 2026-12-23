@@ -13,7 +13,7 @@ FormFlick {
     readonly property var known: ({ 0: i18n("Authenticator app"), 1: i18n("Email"), 3: i18n("YubiKey"), 8: i18n("Recovery code") })
     readonly property bool second: providers.length > 0
     // The Krotri build starts with its own account; a self-hosted server is the quieter second choice.
-    property bool selfHosted: !brand.krotri
+    property bool selfHosted: !brand.krotri || Vault.ended
     // A Krotri address locks the form before a Krotri password can be typed into it.
     readonly property var address: Vault.get("check_server", { server: server.text })
     readonly property bool krotriAddress: address.code === "krotri_address"
@@ -66,9 +66,16 @@ FormFlick {
     }
 
     Connections { target: Vault; function onForgotten() { password.text = ""; code.text = ""; root.busy = false } }
+    // This page stays when the user signs out from here, but nothing of the account does.
+    readonly property bool ended: Vault.ended
+    onEndedChanged: if (Vault.phase === "signed_out") {
+        error = ""
+        email.text = ""
+        selfHosted = !brand.krotri
+    }
 
     BrandHeader { subtitle: root.selfHosted ? i18n("Sign in to your own vault server") : i18n("Your passwords, only yours to read") }
-    Banner { text: Vault.notice; kind: "warning" }
+    Banner { objectName: "ended"; text: root.ended ? i18n("The server ended this session. Sign in again to open your vault. The encrypted offline copy stays on this device until you sign out.") : ""; kind: "warning" }
     Banner { objectName: "remains"; text: Vault.remains ? i18n("The encrypted offline copy of the last account could not be deleted. Delete this folder yourself: %1", Vault.remains) : ""; kind: "error" }
 
     // Hosted build: no approved sign-in for Linux yet, and it says so.
@@ -113,8 +120,10 @@ FormFlick {
     }
     Banner { text: root.error; kind: "error" }
     KvButton { objectName: "signIn"; visible: root.selfHosted; width: parent.width; enabled: !root.busy && !root.krotriAddress; text: root.busy ? i18n("Signing in…") : i18n("Sign in"); onClicked: root.submit() }
-    KvButton { objectName: "signInBack"; visible: root.second || (brand.krotri && root.selfHosted); width: parent.width; kind: "plain"; text: i18n("Back"); enabled: !root.busy; onClicked: root.back() }
+    KvButton { objectName: "signInBack"; visible: root.second || (brand.krotri && root.selfHosted && !root.ended); width: parent.width; kind: "plain"; text: i18n("Back"); enabled: !root.busy; onClicked: root.back() }
     KvText { visible: !root.selfHosted; width: parent.width; text: i18n("Or look around with sample data:"); font.pixelSize: 14; horizontalAlignment: Text.AlignHCenter }
-    KvButton { objectName: "tryDemo"; visible: !root.second && !(brand.krotri && root.selfHosted); width: parent.width; kind: "plain"; enabled: !root.busy; text: i18n("Try demo"); onClicked: root.demo() }
+    KvButton { objectName: "tryDemo"; visible: !root.second && !root.ended && !(brand.krotri && root.selfHosted); width: parent.width; kind: "plain"; enabled: !root.busy; text: i18n("Try demo"); onClicked: root.demo() }
+    KvButton { objectName: "signOut"; visible: root.ended && !root.second; width: parent.width; kind: "plain"; text: i18n("Sign out"); enabled: !root.busy; onClicked: confirm.open() }
     LegalFooter { }
+    SignOutDialog { id: confirm }
 }

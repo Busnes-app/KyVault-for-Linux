@@ -2,6 +2,7 @@
 // after the core's `register_for_ui` test has made the account.
 #include "UiRig.h"
 
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -22,6 +23,56 @@ class LiveTest : public QObject
     {
         const QQuickItem* i = r.find(u"accountServer"_s);
         return i && i->property("text").toString().contains(r.vault.server()) && r.vault.server().startsWith(qEnvironmentVariable("KY_TEST_SERVER"));
+    }
+    // The stored session is refused by the server. The vault locks, the copy stays and asks for a sign-in.
+    static void endedSession(const UiRig& r)
+    {
+        const QString file = u"data/vault.cache"_s;
+        for (const QString& then : {u"sign in"_s, u"leave"_s, u"no keyring"_s}) {
+            UiRig e;
+            QDir(e.dir.path()).mkpath(u"data"_s);
+            QVERIFY(QFile::copy(r.dir.filePath(file), e.dir.filePath(file)));
+            QJsonObject session = QJsonDocument::fromJson(r.store.value).object();
+            session.insert(u"refresh_token"_s, u"refused"_s);
+            e.store.value = QJsonDocument(session).toJson();
+            for (const QString& key : {u"lastServer"_s, u"lastEmail"_s})
+                e.settings.setValue(key, r.settings.value(key));
+            e.size(360, 720);
+            e.vault.start();
+            QTRY_VERIFY(e.find(u"unlock"_s));
+            QVERIFY(!e.vault.ended());
+            e.store.available = then != u"no keyring"_s;
+            QVERIFY(e.type(u"unlockPassword"_s, u"correct horse battery staple"_s));
+            QVERIFY(e.click(e.find(u"unlock"_s))); // opens offline, then asks the server
+            QTRY_VERIFY_WITH_TIMEOUT(e.find(u"ended"_s), 30000);
+            QCOMPARE(e.vault.phase(), u"locked"_s);
+            QVERIFY(QFile::exists(e.dir.filePath(file)));
+            if (!e.store.available)
+                continue;
+            QVERIFY(QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
+            QVERIFY(!e.find(u"unlock"_s) && !e.find(u"tryDemo"_s) && !e.find(u"signInBack"_s));
+            look(e, u"ended-360x720-light"_s);
+            if (then == u"sign in"_s) {
+                QVERIFY(e.type(u"password"_s, u"wrong password here"_s));
+                QVERIFY(e.click(e.find(u"signIn"_s)));
+                QTRY_VERIFY_WITH_TIMEOUT(e.find(u"signIn"_s)->isEnabled(), 30000);
+                QVERIFY(e.vault.ended() && QFile::exists(e.dir.filePath(file)));
+                QVERIFY(e.type(u"password"_s, u"correct horse battery staple"_s));
+                QVERIFY(e.click(e.find(u"signIn"_s)));
+                QTRY_COMPARE_WITH_TIMEOUT(e.vault.phase(), u"unlocked"_s, 30000);
+                QCOMPARE(e.vault.items()->count(), 1);
+                QTRY_VERIFY(!QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
+                e.vault.lock();
+                QTRY_VERIFY(e.find(u"unlock"_s));
+            } else {
+                QVERIFY(e.click(e.find(u"signOut"_s)));
+                QVERIFY(e.click(e.find(u"dialogAction"_s)));
+                QCOMPARE(e.vault.phase(), u"signed_out"_s);
+                QVERIFY(e.store.value.isEmpty() && !QFile::exists(e.dir.filePath(file)));
+                QTRY_COMPARE(e.holding(u"ui@example.com"_s), QStringList());
+                QVERIFY(e.find(u"tryDemo"_s));
+            }
+        }
     }
 private Q_SLOTS:
     void signInWriteSyncAndReopen()
@@ -95,6 +146,9 @@ private Q_SLOTS:
         again.run(u"unlock"_s, {{u"password"_s, u"correct horse battery staple"_s}});
         QTRY_COMPARE_WITH_TIMEOUT(again.phase(), u"unlocked"_s, 30000);
         QCOMPARE(again.items()->count(), 1);
+        endedSession(r);
+        if (QTest::currentTestFailed())
+            return;
         again.run(u"sign_out"_s, {});
         QTRY_COMPARE(again.phase(), u"signed_out"_s);
         QVERIFY(r.store.value.isEmpty());

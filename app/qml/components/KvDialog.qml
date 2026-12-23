@@ -40,7 +40,7 @@ Popup {
             anchors.right: parent.right
             spacing: 8
             KvButton { kind: "plain"; text: i18n("Cancel"); onClicked: root.close() }
-            KvButton { kind: root.danger ? "danger" : "primary"; text: root.action; enabled: !root.busy; onClicked: root.confirmed() }
+            KvButton { objectName: "dialogAction"; kind: root.danger ? "danger" : "primary"; text: root.action; enabled: !root.busy; onClicked: root.confirmed() }
         }
     }
 }

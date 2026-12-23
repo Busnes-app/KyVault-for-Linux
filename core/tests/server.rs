@@ -320,7 +320,7 @@ async fn sign_in_write_sync_offline_and_resume() {
         .await
         .expect("syncs with refresh token");
 
-    // Signing every session out on the server removes the local copy.
+    // Signing every session out on the server locks. The copy stays, and opens after a new sign-in.
     let (s, b) = post(
         Some(&token(&a).await),
         reqwest::Method::POST,
@@ -333,7 +333,19 @@ async fn sign_in_write_sync_offline_and_resume() {
         four.go("sync", json!({ "force": true })).await,
         Err(Error::SessionEnded)
     );
-    assert_eq!(four.status()["phase"], "signed_out");
+    let st = four.status();
+    assert_eq!(
+        (&st["phase"], &st["ended"]),
+        (&json!("locked"), &json!(true))
+    );
+    assert!(dir.join("vault.cache").exists());
+    assert_eq!(
+        four.go("unlock", json!({ "password": PASSWORD })).await,
+        Err(Error::SessionEnded)
+    );
+    four.go("sign_in", login(&a)).await.expect("signs in again");
+    assert_eq!(get(&four, &ids[0], "password").await, Ok(json!("second")));
+    four.go("sign_out", Value::Null).await.expect("signs out");
     assert!(!dir.join("vault.cache").exists());
     let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
 }

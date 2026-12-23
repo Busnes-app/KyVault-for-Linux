@@ -23,12 +23,13 @@ class VaultController : public QObject
     Q_PROPERTY(int unreadable READ unreadable NOTIFY statusChanged)
     Q_PROPERTY(int unreadablePlaces READ unreadablePlaces NOTIFY statusChanged) // folders, collections, organisations
     Q_PROPERTY(bool removed READ removed NOTIFY statusChanged) // the server says that the account no longer exists
+    Q_PROPERTY(bool disabled READ disabled NOTIFY statusChanged) // the server says that the account is switched off
+    Q_PROPERTY(bool ended READ ended NOTIFY statusChanged) // locked, and only a new sign-in opens it
     Q_PROPERTY(bool settling READ settling NOTIFY statusChanged) // locked, but work with keys has not ended yet
     Q_PROPERTY(QString remains READ remains NOTIFY statusChanged) // the folder with a copy that could not be deleted
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
     Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
-    Q_PROPERTY(QString notice READ notice NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap sections READ sections NOTIFY contentsChanged)
     Q_PROPERTY(ItemModel* items READ items CONSTANT)
     Q_PROPERTY(int lockMinutes READ lockMinutes WRITE setLockMinutes NOTIFY settingsChanged)
@@ -46,12 +47,13 @@ public:
     int unreadable() const { return m_status.value(QLatin1String("unreadable")).toInt(); }
     int unreadablePlaces() const { return m_status.value(QLatin1String("unreadablePlaces")).toInt(); }
     bool removed() const { return m_status.value(QLatin1String("removed")).toBool(); }
+    bool disabled() const { return m_status.value(QLatin1String("disabled")).toBool(); }
+    bool ended() const { return m_status.value(QLatin1String("ended")).toBool(); }
     bool settling() const { return m_status.value(QLatin1String("settling")).toBool(); }
     QString remains() const { return m_status.value(QLatin1String("copyRemains")).toBool() ? m_dataDir : QString(); }
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
     bool offline() const { return m_offline; }
     bool syncing() const { return m_syncing; }
-    QString notice() const { return m_notice; }
     QVariantMap sections() const { return m_sections; }
     ItemModel* items() { return &m_items; }
     int lockMinutes() const;
@@ -95,7 +97,6 @@ private:
     void signOut(const QJSValue& callback);
     void reply(const QJSValue& callback, const QVariantMap& map);
     void storeSession();
-    void noteEndedSession(const CoreClient::Reply& r);
     void finishStart();
     void dropCopy();
 
@@ -111,7 +112,6 @@ private:
     QVariantMap m_filter;
     QString m_dataDir;
     QString m_deviceId;
-    QString m_notice;
     int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown
     int m_account = 0; // moves when the account ends
     bool m_starting = true;

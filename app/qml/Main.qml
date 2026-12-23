@@ -32,7 +32,7 @@ ApplicationWindow {
         id: loader
         objectName: "view"
         anchors.fill: parent
-        source: ({ starting: "pages/Starting.qml", signed_out: "pages/SignIn.qml", locked: "pages/Lock.qml", unlocked: "Shell.qml" })[Vault.phase]
+        source: Vault.ended ? "pages/SignIn.qml" : ({ starting: "pages/Starting.qml", signed_out: "pages/SignIn.qml", locked: "pages/Lock.qml", unlocked: "Shell.qml" })[Vault.phase]
     }
     function back() { return loader.item && loader.item.goBack ? loader.item.goBack() : false }
     Shortcut { sequences: ["Escape", StandardKey.Back]; enabled: window.Overlay.overlay.visibleChildren.length === 0; onActivated: window.back() }

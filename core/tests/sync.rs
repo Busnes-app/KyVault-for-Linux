@@ -7,7 +7,7 @@ mod common;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -449,13 +449,140 @@ async fn a_change_the_server_knows_first_is_a_conflict_too() {
     );
 }
 
+/// Locked, the copy untouched, and neither the password nor a restart opens it.
+async fn assert_ended(e: &Engine, d: &Path, copy: &[u8]) {
+    let st = e.status();
+    assert_eq!(
+        (&st["phase"], &st["ended"], e.keys_in_use()),
+        (&json!("locked"), &json!(true), 0)
+    );
+    let password = json!({ "password": demo::PASSWORD });
+    assert_eq!(
+        e.go("unlock", password.clone()).await,
+        Err(Error::SessionEnded)
+    );
+    assert_eq!(std::fs::read(cache::path(d)).expect("the copy stays"), copy);
+    let stored = e.take_session().expect("changed").expect("kept");
+    assert_eq!(
+        (&stored["ended"], &stored["refresh_token"]),
+        (&json!(true), &json!(""))
+    );
+    let again = Engine::new(d.to_owned());
+    let st = again.go("restore", stored).await.expect("restores");
+    assert_eq!(
+        (&st["phase"], &st["ended"], &st["email"]),
+        (&json!("locked"), &json!(true), &json!(demo::EMAIL))
+    );
+    assert_eq!(
+        again.go("unlock", password).await,
+        Err(Error::SessionEnded),
+        "after a restart"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_security_stamp_asks_for_a_new_sign_in() {
-    let (s, e, d) = signed_in("stamp").await;
+async fn an_ended_session_locks_and_keeps_the_copy() {
+    for name in ["stamp", "refused", "expired"] {
+        let (s, e, d) = signed_in(name).await;
+        let _ = e.take_session();
+        let copy = std::fs::read(cache::path(&d)).expect("reads");
+        s.change(|w| match name {
+            "stamp" => w.sync["profile"]["securityStamp"] = json!("two"),
+            "refused" => {
+                w.instead = vec![("/api/", 401, Value::Null), ("/token", 401, Value::Null)];
+            }
+            _ => {
+                let old = json!({ "error": "invalid_grant" });
+                w.instead = vec![("/api/", 401, Value::Null), ("/token", 400, old)];
+            }
+        });
+        assert_eq!(sync(&e).await, Err(Error::SessionEnded), "{name}");
+        assert_ended(&e, &d, &copy).await;
+
+        // It asks nobody any more, and a sign-in that fails changes nothing.
+        let asked = s.count("/api/");
+        assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+        assert_eq!(s.count("/api/"), asked);
+        s.set(|w| w.instead = vec![("/token", 503, Value::Null)]);
+        assert_eq!(e.go("sign_in", s.login()).await, Err(Error::Offline));
+        assert_eq!(std::fs::read(cache::path(&d)).expect("stays"), copy);
+
+        // The same account again: open, and the copy is replaced.
+        s.set(|w| w.instead.clear());
+        let st = e.go("sign_in", s.login()).await.expect("signs in again");
+        assert_eq!(
+            (&st["phase"], &st["ended"]),
+            (&json!("unlocked"), &json!(false))
+        );
+        let stored = e.take_session().expect("changed").expect("session");
+        assert_eq!(stored["ended"], false);
+        e.go("persist", json!({ "on": true })).await.expect("keeps");
+        assert_ne!(std::fs::read(cache::path(&d)).expect("reads"), copy);
+        let again = Engine::new(d.clone());
+        again.go("restore", stored).await.expect("restores");
+        again
+            .go("unlock", json!({ "password": demo::PASSWORD }))
+            .await
+            .expect("opens offline again");
+
+        // Leaving is what deletes it.
+        e.go("sign_out", Value::Null).await.expect("signs out");
+        assert!(!cache::path(&d).exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_an_ended_session_another_account_gets_nothing_of_the_old_copy() {
+    let (s, e, d) = signed_in("other").await;
+    let old = e.take_session().expect("changed").expect("session");
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
     s.change(|w| w.sync["profile"]["securityStamp"] = json!("two"));
     assert_eq!(sync(&e).await, Err(Error::SessionEnded));
-    assert_eq!(e.status()["phase"], "signed_out");
-    assert!(!cache::path(&d).exists());
+    s.change(|w| {
+        w.sync["profile"]["id"] = json!("0b9b2ba0-7a0f-4b0f-9a55-000000000009");
+        w.sync["ciphers"] = json!([]);
+    });
+    e.go("sign_in", s.login()).await.expect("signs in");
+    assert_eq!(e.go("list", json!({})).await, Ok(json!([])));
+    assert!(!cache::path(&d).exists(), "the old copy is still there");
+    let new = e.take_session().expect("changed").expect("session");
+    assert_ne!(new["cache_key"], old["cache_key"]);
+    e.go("persist", json!({ "on": true })).await.expect("keeps");
+    let open = async |session: &Value| Engine::new(d.clone()).go("restore", session.clone()).await;
+    assert!(open(&new).await.is_ok());
+    assert!(open(&old).await.is_err());
+    std::fs::write(cache::path(&d), copy).expect("puts the old one back");
+    assert!(open(&new).await.is_err(), "the old copy was opened");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_is_switched_off_locks_and_keeps_the_copy() {
+    let (s, e, d) = signed_in("disabled").await;
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    let password = json!({ "password": demo::PASSWORD });
+    let no = |text: &str| json!({ "error": "invalid_grant", "message": text });
+    // An organisation that is suspended is something else.
+    let org = no("This organization has been disabled");
+    s.set(|w| w.instead = vec![("/revision-date", 400, org)]);
+    assert_eq!(sync(&e).await, Err(Error::Server(400)));
+    assert_eq!(e.status()["phase"], "unlocked");
+
+    let user = no("This user has been disabled");
+    s.set(|w| w.instead = vec![("/api/", 401, Value::Null), ("/token", 400, user)]);
+    assert_eq!(sync(&e).await, Err(Error::AccountDisabled));
+    let st = e.status();
+    assert_eq!(
+        (&st["phase"], &st["disabled"], &st["ended"], &st["removed"]),
+        (&json!("locked"), &json!(true), &json!(false), &json!(false))
+    );
+    assert_eq!(
+        e.go("unlock", password.clone()).await,
+        Err(Error::AccountDisabled)
+    );
+    assert_eq!(std::fs::read(cache::path(&d)).expect("stays"), copy);
+    s.set(|w| w.instead.clear());
+    let st = e.go("unlock", password).await.expect("on again");
+    assert_eq!(st["disabled"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -793,13 +920,13 @@ async fn a_servers_own_words_go_nowhere() {
         (403, words, Error::Server(403)),
         (500, words, Error::Server(500)),
         (429, words, Error::TooManyRequests),
-        (400, "This user has been disabled", Error::AccountDisabled),
         (
             400,
             "Please verify your email before trying again.",
             Error::EmailNotVerified,
         ),
         (400, "SSO sign-in is required", Error::SsoRequired),
+        (400, "This user has been disabled", Error::AccountDisabled),
     ] {
         s.set(|w| {
             w.instead = vec![(
@@ -812,8 +939,10 @@ async fn a_servers_own_words_go_nowhere() {
         assert_eq!(got, want);
         let shown = format!("{}{got:?}", got.to_json());
         assert!(!shown.contains("555"), "{shown}");
+        let locks = want == Error::AccountDisabled;
+        let phase = if locks { "locked" } else { "unlocked" };
+        assert_eq!(e.status()["phase"], phase, "{text}");
     }
-    assert_eq!(e.status()["phase"], "unlocked");
 }
 
 #[tokio::test(flavor = "multi_thread")]
