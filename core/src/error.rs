@@ -32,7 +32,7 @@ pub enum Error {
     Kdf,
     /// The answer was larger than any this app needs.
     TooLarge,
-    /// The server says that this account no longer exists.
+    /// The server says in so many words that this account no longer exists.
     AccountRemoved,
     /// The server says that this account was switched off.
     AccountDisabled,
@@ -43,6 +43,8 @@ pub enum Error {
     Invalid(&'static str),
     /// Any other refusal, by its HTTP status.
     Server(u16),
+    /// The offline copy could not be reached just now. It stays.
+    Unavailable(&'static str),
     Internal(&'static str),
 }
 
@@ -75,6 +77,7 @@ impl Error {
             Error::TooManyRequests => "too_many_requests",
             Error::Invalid(_) => "invalid",
             Error::Server(_) => "server",
+            Error::Unavailable(_) => "unavailable",
             Error::Internal(_) => "internal",
         }
     }
@@ -84,7 +87,9 @@ impl Error {
         match self {
             Error::TwoFactorRequired(p) => v["providers"] = json!(p),
             Error::Server(status) => v["message"] = json!(status.to_string()),
-            Error::Invalid(m) | Error::Internal(m) => v["message"] = json!(m),
+            Error::Invalid(m) | Error::Unavailable(m) | Error::Internal(m) => {
+                v["message"] = json!(m)
+            }
             _ => {}
         }
         v
