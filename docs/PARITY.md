@@ -1,6 +1,7 @@
 # Parity with the Android app
 
-Compared with `KyVault-for-Android` at `6e65feb`. Everything here is the same in the Krotri and Ky builds.
+Compared with `KyVault-for-Android` at `6e65feb`. Everything here is the same in Krotri Vault and KyVault,
+which are two apps with their own IDs and data.
 Both sign in to a self-hosted server; neither can sign in to a hosted Krotri account.
 
 ## Done

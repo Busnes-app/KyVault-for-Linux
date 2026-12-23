@@ -18,7 +18,7 @@ Qt 6 and KDE Frameworks 6 (LGPL) and libsecret (LGPL) are not in the package. Th
 the `org.kde.Platform` runtime.
 
 The app shows its licence and all of these under Settings, Licences. The package installs them in
-`share/licenses/com.kysecurity.vault`.
+`share/licenses/<app ID>`.
 
 The source of a released package is the tag with its version in the
 [public repository](https://github.com/Busnes-app/KyVault-for-Linux). It has the build scripts, the pinned revision of the

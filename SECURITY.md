@@ -25,6 +25,9 @@ a public issue.
   The app notices at the next sync; a computer that stays offline cannot know. The encrypted copy stays until you sign out.
   The refusal is on the disk before the keyring is told. After a crash, or when either cannot be written, the app asks
   the server before it opens the copy.
+- **The other app from this source.** Krotri Vault and KyVault have different IDs and share no folder, setting, keyring
+  entry or D-Bus name. Installing, using, signing out of or removing one does not touch the other. In their Flatpaks
+  neither can open the other's files.
 - **A Krotri password in the wrong place.** The Krotri build refuses `krotri.app` and every name under it as a
   self-hosted address and locks the password field while one is entered.
 
@@ -36,6 +39,8 @@ a public issue.
 - Somebody who can write to your files can also put back the note that the copy may be opened offline. They still need the
   key from the keyring and your master password.
 - A program running as the same user outside a sandbox can read the keyring, the screen and, on X11, the keyboard.
+  The keyring itself does not keep apps apart either: any app that may use it, this one's sibling too, could ask for
+  another app's entry. Krotri Vault and KyVault ask only for their own.
 - Memory is wiped where the SDK does so. Text that was shown on screen, typed or copied passes through Qt, which does not
   wipe its memory.
 - On Wayland the compositor may refuse to let an app clear the clipboard while it is in the background.

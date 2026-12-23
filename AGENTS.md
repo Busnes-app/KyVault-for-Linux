@@ -1,13 +1,15 @@
 # KyVault for Linux
 
-Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault** and **KyVault** from one codebase. GPL-3.0-only. One Flatpak, `com.kysecurity.vault`, serves both screen sizes.
+Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault** and **KyVault** from one codebase. GPL-3.0-only. Each is its own
+Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen sizes.
 
 ## Layout
 
 - `core/`: Rust library with no UI. Sign-in, sync, crypto through the Bitwarden SDK, lock state, offline copy.
   Its only door is the JSON C interface in `src/ffi.rs`, mirrored by `app/kyvault_core.h`.
 - `app/`: C++ glue and `qml/`. `VaultController` is the single object QML talks to.
-- `packaging/brand/`: verbatim ky-ui files and `brand.cmake`. `packaging/flatpak/`: manifest, metadata, icons.
+- `packaging/app-id.json`: each app's ID and program name. `packaging/brand/`: verbatim ky-ui files and `brand.cmake`.
+  `packaging/flatpak/`: icons and the templates of manifest and metadata.
 - `tests/`: Qt tests. `core/tests/`: core tests and vectors. `docs/PARITY.md`: what exists against Android.
 
 ## Rules
@@ -17,9 +19,12 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
   binaries or anything under the SDK's `bitwarden_license/`; the Flatpak build deletes that folder.
 - **No own cryptography.** Keys, KDFs and formats come from the SDK. The offline copy is an SDK `EncString`.
 - **Vectors** in `core/tests/vectors` are copied byte for byte and pinned by hash. See the README there.
-- **Brand.** `KY_BRAND=krotri|ky` changes names, icon, default theme, legal links and the sign-in screen. App ID,
-  binary, D-Bus name, keyring service (`com.kysecurity.vault`), settings and data folder never change.
-  No visible Bitwarden or Vaultwarden name. Theme values come only from `packaging/brand`.
+- **Two apps.** `KY_BRAND=krotri|ky` picks the app: names, icon, default theme, legal links, sign-in screen and ID. Both
+  can be installed side by side and share nothing. `packaging/app-id.json` is the only place that says an ID; package,
+  program, desktop, icon and D-Bus names, keyring service, settings, data, cache and licence folders are made from it
+  (`KY_APP_ID`, `setIdentity`, `dataFolder`). Only tests write an ID out, to pin it: an ID is permanent once its app is
+  released. Neither app opens, changes or deletes anything of the other, and there is no migration between them.
+- **Brand.** No visible Bitwarden or Vaultwarden name. Theme values come only from `packaging/brand`.
 - **Krotri sign-in.** Krotri Account comes first on the Krotri sign-in screen. Hosted sign-in on Linux has no approved
   design, so the screen says so and offers the demo. Do not add a loopback or custom-scheme route.
 - **Self-hosted sign-in** is the same in both builds; in Krotri it sits behind a quieter second button. There,
@@ -88,9 +93,10 @@ Everything runs in `org.kde.Sdk//6.11` with `org.freedesktop.Sdk.Extension.rust-
 ```
 scripts/sdk.sh scripts/check.sh core     # licence guard, clippy, every core test that needs no server
 scripts/sdk.sh scripts/check.sh app      # builds and tests both brands; or name one: krotri, ky
-scripts/test-keyring.sh <cache>/build-ky      # the real keyring code on a private bus (outside the SDK)
+scripts/test-keyring.sh <cache>/build-krotri <cache>/build-ky   # outside the SDK: the real keyring code on a private
+                                         # bus, then both programs side by side
 KY_BRAND=ky|krotri KYVAULT_SERVER_BIN=... scripts/sdk.sh scripts/test-server.sh   # real server, disposable data; krotri over https
-packaging/flatpak/build.sh               # offline bundle build, runs the app tests again
+packaging/flatpak/build.sh               # offline bundle build, runs the app tests again, checks the bundle's ID and name
 ```
 
 After changing `core/Cargo.lock`, run `scripts/cargo-sources.py` and `scripts/licences.py`. A new font, icon or library

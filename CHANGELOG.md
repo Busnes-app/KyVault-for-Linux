@@ -6,6 +6,8 @@ First version: vault, folders, shared collections, verification codes, generator
 offline copy, for desktops and phones. The Krotri build signs in to a self-hosted server or opens a demo;
 Krotri Account sign-in is not available on Linux yet.
 
+- Krotri Vault (`com.krotri.vault`) and KyVault (`com.kysecurity.vault`) are two apps. They can be installed side by side
+  and share no data.
 - The Krotri build refuses `krotri.app` and every name under it as a self-hosted address, before a password can be typed.
 - The account's server is shown in the menu, in Settings and on the lock screen.
 - Locking and signing out clear the search, typed text and anything the app copied, and a late answer never reaches the next account.

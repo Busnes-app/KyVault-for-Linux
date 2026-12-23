@@ -20,7 +20,7 @@ inside the SDK, so your distribution's Qt and Rust versions do not matter.
 scripts/sdk.sh scripts/check.sh core      # licences, lint and tests of the Rust core
 scripts/sdk.sh scripts/check.sh krotri    # build and test the Krotri app
 scripts/sdk.sh scripts/check.sh ky        # build and test the Ky app
-scripts/test-keyring.sh ~/.cache/kyvault-dev/build-ky    # keyring code on a private bus
+scripts/test-keyring.sh ~/.cache/kyvault-dev/build-{krotri,ky}   # keyring on a private bus, and both apps side by side
 packaging/flatpak/build.sh                # the package itself, built offline
 ```
 

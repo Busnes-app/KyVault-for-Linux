@@ -3,12 +3,12 @@
 A native password vault for Linux desktops and phones. Logins, cards, identities and notes are encrypted on
 your device before they are sent. Built with Qt 6 and Rust; no browser inside.
 
-The same source builds two apps:
+The same source builds two separate apps:
 
-| Build | Name | Sign-in |
-| --- | --- | --- |
-| `KY_BRAND=krotri` (default) | Krotri Vault | Your own server ("Use a self-hosted server"), or a demo. Krotri Account is not available on Linux yet |
-| `KY_BRAND=ky` | KyVault | Your own server, or a demo |
+| Build | Name | App ID | Sign-in |
+| --- | --- | --- | --- |
+| `KY_BRAND=krotri` (default) | Krotri Vault | `com.krotri.vault` | Your own server ("Use a self-hosted server"), or a demo. Krotri Account is not available on Linux yet |
+| `KY_BRAND=ky` | KyVault | `com.kysecurity.vault` | Your own server, or a demo |
 
 ## What it does
 
@@ -45,10 +45,11 @@ flatpak install --user flathub org.kde.Sdk//6.11 org.kde.Platform//6.11 \
 
 packaging/flatpak/build.sh krotri-vault.flatpak      # or: KY_BRAND=ky packaging/flatpak/build.sh kyvault.flatpak
 flatpak install --user krotri-vault.flatpak
-flatpak run com.kysecurity.vault
+flatpak run com.krotri.vault                        # KyVault: com.kysecurity.vault
 ```
 
-Both builds use the same app ID, so one replaces the other.
+You can install both side by side. They share nothing: each has its own settings, offline copy and keyring entry, and
+you sign in to each on its own.
 
 Nothing in the build depends on the processor type. For development and tests see [CONTRIBUTING.md](CONTRIBUTING.md).
 Report security problems as described in [SECURITY.md](SECURITY.md).
@@ -57,7 +58,8 @@ Report security problems as described in [SECURITY.md](SECURITY.md).
 
 - The session and the key to the offline copy: your desktop's keyring. Without a keyring they stay in memory and
   you sign in again next time. The app tells you when that happens.
-- The encrypted offline copy: `~/.var/app/com.kysecurity.vault/data/com.kysecurity.vault/vault.cache`.
+- The encrypted offline copy: `~/.var/app/com.krotri.vault/data/com.krotri.vault/vault.cache`.
+  KyVault has `com.kysecurity.vault` in both places.
   `vault.offline` beside it says that it may be opened without asking the server first.
   Signing out deletes both, together with the keyring entry.
 
