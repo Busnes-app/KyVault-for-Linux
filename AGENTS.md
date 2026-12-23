@@ -66,6 +66,7 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
 - **TLS.** Only `https`, system CAs, TLS 1.2 or newer, no redirects, and `tls.rs` refuses weak certificate keys.
 - **UI.** Must work at 360x720 and 720x360: 44 px targets, no sideways scrolling, nothing that needs hover,
   right click or a tray. Never show a control that does nothing. Use the `Kv*` components and `Theme` colours.
+  `setupEngine` keeps Qt from caching compiled screens on disk: in a Flatpak they would survive an update.
 
 ## Checks
 
