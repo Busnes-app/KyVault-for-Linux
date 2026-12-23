@@ -12,6 +12,10 @@ use crate::{
 
 pub async fn unlock_client(data: &VaultData, password: &str) -> Result<Client> {
     let client = Client::new(None);
+    // Without this the SDK shows a field it cannot open as an empty one, and the next save of the
+    // item would put that empty field in place of the real one.
+    let strict = [("pm-34500-strict-cipher-decryption".to_string(), true)];
+    client.flags().load(strict.into()).await;
     let crypto = client.crypto();
     let request = InitUserCryptoRequest {
         user_id: Some(data.user_id.parse().map_err(|_| Error::NotAVault)?),

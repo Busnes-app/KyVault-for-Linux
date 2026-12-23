@@ -2,6 +2,7 @@
 
 use bitwarden_vault::{CipherView, VaultClientExt};
 use kyvault_core::{demo, error::Error, item, keys::unlock_client};
+use serde_json::json;
 
 async fn views() -> Vec<CipherView> {
     let (data, _) = demo::create().await.expect("sample data");
@@ -46,4 +47,25 @@ async fn rows_and_details_carry_no_secret() {
         }
     }
     assert!(found >= 8, "only {found} secrets were looked for");
+}
+
+#[tokio::test]
+async fn a_protected_item_shows_only_its_list_row_before_the_password() {
+    let views = views().await;
+    let v = views.iter().find(|v| v.name == "Project board");
+    let v = v.expect("the item with the reprompt");
+    let mut row = item::summary(v);
+    for (name, value) in [
+        ("editable", json!(true)),
+        ("viewPassword", json!(true)),
+        ("needsReprompt", json!(true)),
+        ("base", json!(item::base(v))),
+    ] {
+        row[name] = value;
+    }
+    assert_eq!(item::detail(v, false), row);
+    assert_eq!(
+        item::detail(v, true)["uris"],
+        json!(["https://board.example.org"])
+    );
 }

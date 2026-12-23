@@ -181,30 +181,47 @@ pub fn search_text(v: &CipherView) -> String {
     t.to_lowercase()
 }
 
+/// Which version of an item a page or form shows. A command about the item brings it back, and is
+/// refused when the item changed since. The date alone is not enough: folder, favourite and
+/// collections change without it.
+pub fn base(v: &CipherView) -> String {
+    let mut collections: Vec<_> = v.collection_ids.iter().map(ToString::to_string).collect();
+    collections.sort();
+    json!([
+        v.revision_date,
+        v.deleted_date,
+        v.archived_date,
+        v.favorite,
+        v.folder_id.map(|i| i.to_string()),
+        collections
+    ])
+    .to_string()
+}
+
 /// Everything the detail page shows. Secret values are replaced by `has…` flags.
+///
+/// An item with master password reprompt shows only its list row until the password was given. The
+/// official web vault and browser extension ask before they open such an item at all.
 pub fn detail(v: &CipherView, granted: bool) -> Value {
     let mut d = summary(v);
     let m = d.as_object_mut().expect("summary is an object");
     m.insert("editable".into(), json!(v.edit && v.deleted_date.is_none()));
     m.insert("viewPassword".into(), json!(v.view_password));
-    m.insert(
-        "needsReprompt".into(),
-        json!(v.reprompt == CipherRepromptType::Password && !granted),
-    );
+    m.insert("base".into(), json!(base(v)));
+    let closed = v.reprompt == CipherRepromptType::Password && !granted;
+    m.insert("needsReprompt".into(), json!(closed));
+    if closed {
+        return d;
+    }
     m.insert("created".into(), json!(v.creation_date));
     m.insert("updated".into(), json!(v.revision_date));
     m.insert(
         "attachments".into(),
         json!(v.attachments.as_ref().map_or(0, Vec::len)),
     );
-    let notes_visible = granted || v.reprompt != CipherRepromptType::Password;
     m.insert(
         "notes".into(),
-        json!(if notes_visible {
-            v.notes.as_deref().unwrap_or_default()
-        } else {
-            ""
-        }),
+        json!(v.notes.as_deref().unwrap_or_default()),
     );
     if let Some(l) = &v.login {
         m.insert("username".into(), json!(l.username));
@@ -317,6 +334,7 @@ pub fn secret(v: &CipherView, name: &str) -> Result<String> {
 pub fn form(v: &CipherView) -> Value {
     let mut f = json!({
         "id": v.id.map(|i| i.to_string()),
+        "base": base(v),
         "type": kind(v.r#type),
         "name": v.name,
         "notes": v.notes.as_deref().unwrap_or_default(),

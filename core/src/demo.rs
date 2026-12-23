@@ -72,6 +72,9 @@ pub async fn create() -> Result<(VaultData, Client)> {
         collections: vec![],
         ciphers: vec![],
         unreadable: 0,
+        unreadable_places: 0,
+        revision: 0,
+        security_stamp: None,
         synced_at: Utc::now(),
     };
     let client = unlock_client(&data, PASSWORD).await?;

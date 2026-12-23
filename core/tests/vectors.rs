@@ -41,7 +41,7 @@ fn account(v: &Value, ciphers: Vec<Cipher>) -> (VaultData, String) {
         "unlock": unlock["master_password_unlock"],
         "account_keys": v["account"]["accountCryptographicState"],
         "org_keys": v["account"]["organizationKeys"], "organizations": [], "folders": [],
-        "collections": [], "ciphers": [], "unreadable": 0, "synced_at": "2026-12-22T00:00:00Z",
+        "collections": [], "ciphers": [], "unreadable": 0, "unreadable_places": 0, "revision": 0, "synced_at": "2026-12-22T00:00:00Z",
     });
     let mut data: VaultData = serde_json::from_value(data).expect("vector fits VaultData");
     data.ciphers = ciphers;
