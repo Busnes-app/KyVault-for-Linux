@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A throwaway Secret Service for scripts/test-keyring.sh. Memory only, one collection, no prompts."""
+import base64
 import os
 
 from gi.repository import Gio, GLib
@@ -46,9 +47,10 @@ def call(bus, _sender, path, _iface, method, args, inv, again=False):
     elif method == "ReadAlias":
         out = GLib.Variant("(o)", (COLL,))
     elif method == "CreateItem":
-        if b"never" in bytes(a[1][2]):
+        text = base64.b64decode(bytes(a[1][2]))  # QtKeychain's way to store bytes; it ignores what is not base64
+        if b"never" in text:
             return
-        if b"late" in bytes(a[1][2]) and not again:
+        if b"late" in text and not again:
             GLib.timeout_add(3000, lambda: call(bus, _sender, path, _iface, method, args, inv, True))
             return
         attributes = a[0][S + "Item.Attributes"]
