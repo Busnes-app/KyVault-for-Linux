@@ -16,6 +16,7 @@ pub mod cache;
 pub mod data;
 pub mod demo;
 pub mod error;
+pub mod folder;
 pub mod item;
 pub mod keys;
 pub mod net;
