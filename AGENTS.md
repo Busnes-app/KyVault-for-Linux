@@ -30,8 +30,15 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
   with Krotri (`lib.rs`, `CMakeLists.txt`, `check.sh`).
 - **No autofill** and no control for it: owner decision, see `docs/PARITY.md`.
 - **Offline copy.** `cache.rs` seals server, account and a version into it; the keyring holds the same three. Another
-  server or account, or an older version, is refused. It opens no link and no file others could read. A failed deletion
-  is reported (`copyRemains`). A new layout raises `FORMAT`; an old file then means signing in again.
+  server or account, or an older version, is refused. A failed deletion is reported (`copyRemains`). A new layout raises
+  `FORMAT`; an old file then means signing in again. Every step on the disk goes through the `Folder` descriptor: no
+  link, no foreign or open folder, and no path is used twice. `Error::Unavailable` is about the disk, so it deletes nothing.
+- **Permission to open offline.** `vault.offline` beside the copy says that the password alone may open it. Only
+  `write_cache` gives it, after the server answered. `Engine::close_offline` takes it back, down to the disk, before the
+  host hears of a refusal and turns to the keyring. Missing, damaged or not writable means `unconfirmed`: `unlock` then
+  runs `sync_now`, which compares stamp and keys before anything is decrypted. Keep it a permission, never a ban: a
+  crash or a failed write must end in asking the server.
+- **Keyring writes** go through `KeyringQueue`, one at a time and only the newest. `persist` names the account it is for.
 - **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings
   go through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing
   lists refuse the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is
@@ -41,13 +48,18 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
 - **Only the user's own sign-out erases** (owner decision). When the server ends the session or the security stamp
   changed, `Engine::end_session` locks and keeps the copy, and like the official apps nothing opens before a new
   sign-in, also after a restart (`Session::ended`). The same account's new copy then replaces the old one; for another
-  account the old one is deleted at once. A keyring that refuses a write deletes nothing either. An account that is
-  gone (negative revision) or switched off locks in `Engine::account_refused`. That is the one place where a confirmed
-  answer plus a second route may erase later. Do not erase there yet.
+  account the old one is deleted at once. A keyring that refuses a write deletes nothing either.
+- **The KyVault server gives no reason** when a session is over: expired, signed out, new password, switched off and
+  removed all get the same 401 and `invalid_grant` (`answers` in `core/tests/common`, checked against a real server).
+  Only a sign-in with the right password says "switched off". No text may claim more. Another compatible server can say
+  it in words (a negative revision, "user has been disabled"): `Engine::account_refused` locks, keeps `Session::refused`,
+  and the copy opens only after a whole sync. That is the one place where a confirmed answer plus a second route may
+  erase later. Do not erase there yet.
 - **Edits.** A form or page carries `item::base`, the version it shows. `save`, `trash`, `restore_item`, `delete` and
   `set_favorite` are refused as a `conflict` when the item is not that version any more. The editor then shows both. One
   change at a time (`Engine::turn`), so a save never overtakes a sync.
-- **Protected items** (master password reprompt): before `verify`, `item::detail` returns only what the list shows.
+- **Protected items** (master password reprompt): before `verify`, `item::detail` returns only what the list shows, and
+  `item::search_text` finds them only by that.
 - **Secrets.** The keyring is the only store; no keyring means memory only, and the app says so. List rows and
   item details never carry a secret: QML asks for one field when the user reveals it. Copies go through
   `ClipboardGuard`. Never log a request, a response or a field value.

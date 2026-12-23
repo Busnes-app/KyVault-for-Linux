@@ -58,7 +58,8 @@ Report security problems as described in [SECURITY.md](SECURITY.md).
 - The session and the key to the offline copy: your desktop's keyring. Without a keyring they stay in memory and
   you sign in again next time. The app tells you when that happens.
 - The encrypted offline copy: `~/.var/app/com.kysecurity.vault/data/com.kysecurity.vault/vault.cache`.
-  Signing out deletes it, together with the keyring entry.
+  `vault.offline` beside it says that it may be opened without asking the server first.
+  Signing out deletes both, together with the keyring entry.
 
 ## Licence
 

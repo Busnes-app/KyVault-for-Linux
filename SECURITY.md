@@ -20,8 +20,11 @@ a public issue.
 - **What the last account leaves behind.** Locking and signing out clear open pages, search, typed text and whatever the
   app put on the clipboard. An answer that arrives later is dropped. Signing out also deletes the offline copy and the
   keyring entry; only the server's address stays filled in.
-- **An ended session.** When the server ends it, or the password was changed elsewhere, the vault locks and opens only
-  after a new sign-in, also offline and after a restart. The encrypted copy stays until you sign out.
+- **An ended session.** When the server ends it, because it expired, the password was changed elsewhere, or the account
+  was switched off or removed, the vault locks and opens only after a new sign-in, also offline and after a restart.
+  The app notices at the next sync; a computer that stays offline cannot know. The encrypted copy stays until you sign out.
+  The refusal is on the disk before the keyring is told. After a crash, or when either cannot be written, the app asks
+  the server before it opens the copy.
 - **A Krotri password in the wrong place.** The Krotri build refuses `krotri.app` and every name under it as a
   self-hosted address and locks the password field while one is entered.
 
@@ -30,6 +33,8 @@ a public issue.
 - A self-hosted server you choose. It cannot read your items, but it can withhold, delete or replay them.
   The app follows the server's word on what is new; it cannot tell an old vault from a current one. The app always
   shows which server the account belongs to; an address that only looks like one you know is yours to notice.
+- Somebody who can write to your files can also put back the note that the copy may be opened offline. They still need the
+  key from the keyring and your master password.
 - A program running as the same user outside a sandbox can read the keyring, the screen and, on X11, the keyboard.
 - Memory is wiped where the SDK does so. Text that was shown on screen, typed or copied passes through Qt, which does not
   wipe its memory.
