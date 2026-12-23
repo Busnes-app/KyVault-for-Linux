@@ -245,6 +245,118 @@ fn cache_follows_no_link_and_trusts_no_open_file() {
     let _ = fs::remove_dir_all(&base);
 }
 
+fn mode(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+const AWAY: Error = Error::Unavailable("cache folder");
+
+#[test]
+fn a_linked_folder_is_neither_read_nor_emptied() {
+    use std::{fs, os::unix::fs::symlink};
+    let base = dir("linked-folder");
+    let (real, linked) = (base.join("disk/data"), base.join("linked"));
+    let data = data::parse_sync(sync_answer(), 1).expect("parses");
+    let key = cache::new_key();
+    cache::save(&real, &key, label(1), &data).expect("saves");
+    cache::allow_offline(&real).expect("allows");
+    fs::write(real.join("vault.cache.new"), "left over").expect("writes");
+    symlink(&real, &linked).expect("links");
+    assert_eq!(cache::remove(&linked), Err(AWAY));
+    assert_eq!(cache::forbid_offline(&linked), Err(AWAY));
+    assert_eq!(cache::allow_offline(&linked), Err(AWAY));
+    assert!(!cache::offline_allowed(&linked));
+    assert_eq!(cache::load(&linked, &key, label(1)).err(), Some(AWAY));
+    assert_eq!(cache::save(&linked, &key, label(2), &data), Err(AWAY));
+    for name in ["vault.cache", "vault.cache.new", "vault.offline"] {
+        assert!(real.join(name).exists(), "{name} went through the link");
+    }
+    assert!(cache::offline_allowed(&real));
+    assert_eq!(cache::load(&real, &key, label(1)).expect("loads").1, 1);
+    // A link to nowhere is not "nothing there".
+    fs::remove_file(&linked).expect("removes");
+    symlink(base.join("nowhere"), &linked).expect("links");
+    assert_eq!(cache::remove(&linked), Err(AWAY));
+
+    // Above the folder a link is the desktop's business: a home on another disk.
+    symlink(base.join("disk"), base.join("home")).expect("links");
+    let home = base.join("home/data");
+    assert!(cache::offline_allowed(&home));
+    cache::remove(&home).expect("removes");
+    assert_eq!(fs::read_dir(&real).expect("lists").count(), 0);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_folder_that_others_can_replace_is_not_used() {
+    let base = dir("parents");
+    let open = base.join("open");
+    let d = open.join("deeper/data");
+    let data = data::parse_sync(sync_answer(), 1).expect("parses");
+    let key = cache::new_key();
+    cache::save(&d, &key, label(1), &data).expect("saves");
+    cache::allow_offline(&d).expect("allows");
+    mode(&open, 0o777);
+    assert_eq!(cache::load(&d, &key, label(1)).err(), Some(AWAY));
+    assert_eq!(cache::save(&d, &key, label(2), &data), Err(AWAY));
+    assert_eq!(cache::remove(&d), Err(AWAY));
+    assert!(!cache::offline_allowed(&d));
+    // As on /tmp: everybody may add something, nobody may replace what is not theirs.
+    mode(&open, 0o1777);
+    assert_eq!(cache::load(&d, &key, label(1)).expect("loads").1, 1);
+    cache::remove(&d).expect("removes");
+    assert!(!cache::path(&d).exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn the_permission_to_open_offline_counts_only_when_it_is_whole() {
+    use std::{fs, os::unix::fs::symlink};
+    let d = dir("permission");
+    let file = d.join("vault.offline");
+    assert!(!cache::offline_allowed(&d));
+    assert_eq!(cache::allow_offline(&d), Err(Error::NotFound));
+    cache::forbid_offline(&d).expect("nothing to take back");
+    let data = data::parse_sync(sync_answer(), 1).expect("parses");
+    cache::save(&d, &cache::new_key(), label(1), &data).expect("saves");
+    assert!(!cache::offline_allowed(&d), "a copy alone gives none");
+    let allow = || {
+        cache::allow_offline(&d).expect("allows");
+        assert!(cache::offline_allowed(&d));
+    };
+    allow();
+    for damaged in ["", "allowed", "allowed\n\n", "no\n"] {
+        fs::write(&file, damaged).expect("writes");
+        assert!(!cache::offline_allowed(&d), "{damaged:?}");
+        allow();
+    }
+    // What others can write, and what could not be taken back later.
+    for m in [0o644, 0o400] {
+        mode(&file, m);
+        assert!(!cache::offline_allowed(&d), "{m:o}");
+        allow();
+    }
+    let real = d.join("elsewhere");
+    fs::rename(&file, &real).expect("moves");
+    symlink(&real, &file).expect("links");
+    assert!(!cache::offline_allowed(&d), "a link was followed");
+    allow();
+
+    // Taking it back needs only one of the two: to write the file, or to change the folder.
+    mode(&d, 0o500);
+    cache::forbid_offline(&d).expect("empties it");
+    mode(&d, 0o700);
+    assert_eq!(fs::read(&file).expect("still there"), b"");
+    allow();
+    mode(&file, 0o400);
+    cache::forbid_offline(&d).expect("removes it");
+    assert!(!file.exists());
+    fs::create_dir(&file).expect("something else in its place");
+    assert!(cache::forbid_offline(&d).is_err() && !cache::offline_allowed(&d));
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn key_derivation_settings_have_limits() {
     let pbkdf2 = |i: u64| data::parse_kdf(&json!({ "kdfType": 0, "iterations": i }));
