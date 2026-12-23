@@ -10,11 +10,13 @@ use bitwarden_crypto::{
 };
 mod common;
 
-use common::{Go, answers};
+use common::{Go, answers, copied};
 use kyvault_core::{engine::Engine, error::Error};
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
+/// What the helper's own requests say. Servers from 1.38 on refuse a sign-in without it.
+const VERSION: &str = "2026.11.0";
 
 fn server() -> String {
     std::env::var("KY_TEST_SERVER").expect("run through scripts/test-server.sh")
@@ -50,6 +52,7 @@ async fn post(
     }
     let r = r
         .header("Accept", "application/json")
+        .header("Bitwarden-Client-Version", VERSION)
         .send()
         .await
         .expect("server answers");
@@ -119,7 +122,7 @@ fn pbkdf2() -> Kdf {
 
 fn engine() -> (Engine, PathBuf) {
     let d = std::env::temp_dir().join(format!("kyvault-live-{}", uuid::Uuid::new_v4()));
-    (Engine::new(d.clone()), d)
+    (Engine::open(&d).expect("opens"), d)
 }
 
 fn login(a: &Account) -> Value {
@@ -134,9 +137,15 @@ async fn token(a: &Account) -> String {
 
 /// Asks for tokens. The status and the body, as they are.
 async fn identity(form: &[(&str, &str)]) -> (u16, Value) {
+    identity_as(VERSION, "9", form).await
+}
+
+async fn identity_as(version: &str, device: &str, form: &[(&str, &str)]) -> (u16, Value) {
     let r = client()
         .post(format!("{}/identity/connect/token", server()))
         .header("Accept", "application/json")
+        .header("Bitwarden-Client-Version", version)
+        .header("Device-Type", device)
         .form(form)
         .send()
         .await
@@ -145,7 +154,11 @@ async fn identity(form: &[(&str, &str)]) -> (u16, Value) {
 }
 
 async fn password_login(a: &Account) -> (u16, Value) {
-    identity(&[
+    password_login_as(a, VERSION, "9").await
+}
+
+async fn password_login_as(a: &Account, version: &str, device: &str) -> (u16, Value) {
+    let form = [
         ("grant_type", "password"),
         ("client_id", "web"),
         ("scope", "api offline_access"),
@@ -153,9 +166,84 @@ async fn password_login(a: &Account) -> (u16, Value) {
         ("password", &a.hash),
         ("device_identifier", &uuid::Uuid::new_v4().to_string()),
         ("device_name", "helper"),
-        ("device_type", "9"),
-    ])
-    .await
+        ("device_type", device),
+    ];
+    identity_as(version, device, &form).await
+}
+
+/// An account with the keys that new official clients make. Only servers from 1.38 on have them; `None`
+/// on an older one, which `KY_TEST_V2=1` does not accept.
+async fn register_v2() -> Option<Account> {
+    let email = format!("v{}@example.com", uuid::Uuid::new_v4().simple());
+    let made = Client::new(None)
+        .crypto()
+        .make_user_password_registration(PASSWORD.into(), email.clone())
+        .expect("keys");
+    let kdf = |k: &Kdf| match k {
+        Kdf::PBKDF2 { iterations } => json!({ "kdfType": 0, "iterations": iterations }),
+        Kdf::Argon2id {
+            iterations,
+            memory,
+            parallelism,
+        } => {
+            json!({ "kdfType": 1, "iterations": iterations, "memory": memory, "parallelism": parallelism })
+        }
+    };
+    let (auth, unlock) = (
+        &made.master_password_authentication_data,
+        &made.master_password_unlock_data,
+    );
+    let hash = auth.master_password_authentication_hash.to_string();
+    let keys = &made.account_keys_request;
+    let (s, mailed) = post(
+        None,
+        reqwest::Method::POST,
+        "identity/accounts/register/send-verification-email",
+        json!({ "email": email, "name": "Test" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{mailed}");
+    let body = json!({
+        "email": email, "emailVerificationToken": mailed, "accountKeys": keys,
+        "masterPasswordAuthentication": { "kdf": kdf(&auth.kdf), "salt": auth.salt,
+            "masterPasswordAuthenticationHash": hash },
+        "masterPasswordUnlock": { "kdf": kdf(&unlock.kdf), "salt": unlock.salt,
+            "masterKeyWrappedUserKey": unlock.master_key_wrapped_user_key.to_string(),
+            "containedKeyId": unlock.contained_key_id },
+    });
+    let (s, b) = post(
+        None,
+        reqwest::Method::POST,
+        "identity/accounts/register/finish",
+        body,
+    )
+    .await;
+    let must = std::env::var("KY_TEST_V2").as_deref() == Ok("1");
+    assert!(s == 200 || !must, "{b}");
+    let public = keys.account_public_key.as_ref().expect("public key");
+    let public: bitwarden_encoding::B64 = public.parse().expect("base64");
+    let a = Account {
+        email,
+        hash,
+        public: public.as_bytes().to_vec(),
+    };
+    // An older server may say yes and leave the keys out.
+    if s == 200 {
+        let (_, sync) = post(
+            Some(&token(&a).await),
+            reqwest::Method::GET,
+            "api/sync",
+            Value::Null,
+        )
+        .await;
+        let keys = &sync["profile"]["accountKeys"];
+        if keys["securityState"].is_object() && keys["signatureKeyPair"].is_object() {
+            return Some(a);
+        }
+    }
+    assert!(!must, "the server did not keep the V2 keys");
+    eprintln!("this server has no V2 accounts");
+    None
 }
 
 /// What the person who runs the server does to an account.
@@ -220,7 +308,94 @@ async fn redirects_are_not_followed() {
 
 #[tokio::test]
 async fn sign_in_write_sync_offline_and_resume() {
+    write_sync_offline_and_resume(register(pbkdf2()).await).await;
+}
+
+#[tokio::test]
+async fn an_account_with_v2_keys_does_all_of_it() {
+    let Some(a) = register_v2().await else {
+        return;
+    };
+    // The server serves it to new enough apps only, and says so with these words.
+    for (version, device, serves) in [
+        ("2026.10.0", "9", false),
+        ("2026.10.1", "9", true),
+        ("2026.10.1", "8", false),
+        (VERSION, "8", true),
+    ] {
+        let (status, r) = password_login_as(&a, version, device).await;
+        assert_eq!(status == 200, serves, "{version} {device}: {}", r["error"]);
+        if !serves {
+            assert_eq!(r["error"], "invalid_client_version");
+        }
+    }
+    let (_, r) = password_login_as(&a, "", "8").await;
+    assert_eq!(r["error"], "version_header_missing");
+
+    collections_are_read_and_written(&a).await;
+    let b = register_v2().await.expect("another one");
+    write_sync_offline_and_resume(b).await;
+}
+
+/// A token that is not good any more: refused before the server looks at the rest, so the app may send the
+/// same request again. Nothing is made, changed or deleted by the first one.
+#[tokio::test]
+async fn a_refused_token_changes_nothing() {
+    use reqwest::Method;
     let a = register(pbkdf2()).await;
+    let (e, _) = engine();
+    e.go("sign_in", login(&a)).await.expect("signs in");
+    let form = json!({ "form": { "type": "note", "name": "Kept", "notes": "hello" } });
+    let id = e.go("save", form).await.expect("saves")["id"].clone();
+    let id = id.as_str().expect("id");
+    let folder = e.go("save_folder", json!({ "name": "Bills" })).await;
+    let folder = folder.expect("saves")["id"].clone();
+    let folder = folder.as_str().expect("id");
+    let good = token(&a).await;
+    let vault = async || {
+        let (s, mut v) = post(Some(&good), Method::GET, "api/sync", Value::Null).await;
+        assert_eq!(s, 200);
+        (v["ciphers"].take(), v["folders"].take())
+    };
+    let before = vault().await;
+    let item = before.0[0].clone();
+    let name = json!({ "name": before.1[0]["name"] });
+    let mut bad = good.clone();
+    bad.replace_range(good.len() - 6..good.len() - 2, "AAAA");
+    for bad in [bad.as_str(), "nonsense"] {
+        for (method, path, body) in [
+            (Method::POST, "ciphers".to_owned(), item.clone()),
+            (
+                Method::POST,
+                "ciphers/create".to_owned(),
+                json!({ "cipher": item, "collectionIds": [] }),
+            ),
+            (Method::PUT, format!("ciphers/{id}"), item.clone()),
+            (
+                Method::PUT,
+                format!("ciphers/{id}/partial"),
+                json!({ "folderId": null, "favorite": true }),
+            ),
+            (
+                Method::PUT,
+                format!("ciphers/{id}/collections_v2"),
+                json!({ "collectionIds": [] }),
+            ),
+            (Method::PUT, format!("ciphers/{id}/delete"), Value::Null),
+            (Method::PUT, format!("ciphers/{id}/restore"), Value::Null),
+            (Method::DELETE, format!("ciphers/{id}"), Value::Null),
+            (Method::POST, "folders".to_owned(), name.clone()),
+            (Method::PUT, format!("folders/{folder}"), name.clone()),
+            (Method::DELETE, format!("folders/{folder}"), Value::Null),
+        ] {
+            let got = post(Some(bad), method.clone(), &format!("api/{path}"), body).await;
+            assert_eq!(got, (401, answers::unauthorized()), "{method} {path}");
+        }
+    }
+    assert_eq!(vault().await, before);
+}
+
+async fn write_sync_offline_and_resume(a: Account) {
     let (one, dir) = engine();
     let mut wrong = login(&a);
     wrong["password"] = json!("nope");
@@ -335,7 +510,7 @@ async fn sign_in_write_sync_offline_and_resume() {
     // The sealed copy opens with the password alone, and only for the server it came from.
     let mut elsewhere = stored.clone();
     elsewhere["server"] = json!("https://127.0.0.1:9");
-    let three = Engine::new(dir.clone());
+    let three = Engine::open(&copied(&dir)).expect("opens");
     assert!(three.go("restore", elsewhere).await.is_err());
     assert_eq!(
         three.go("restore", stored.clone()).await.expect("restores")["phase"],
@@ -348,7 +523,8 @@ async fn sign_in_write_sync_offline_and_resume() {
     assert_eq!(get(&three, &ids[0], "password").await, Ok(json!("second")));
 
     // Restart online: the refresh token still works.
-    let four = Engine::new(dir.clone());
+    drop(one);
+    let four = Engine::open(&dir).expect("opens");
     four.go("restore", stored).await.expect("restores");
     four.go("sync", json!({ "force": true }))
         .await
@@ -437,7 +613,7 @@ async fn a_session_ends_without_a_reason_and_the_copy_waits_for_the_server() {
         let copy = dir.join("vault.cache");
         // The app started again: with what the keyring has now, and with what it had before.
         for (session, knows) in [(&ended, true), (&active, false)] {
-            let two = Engine::new(dir.clone());
+            let two = Engine::open(&copied(&dir)).expect("opens");
             let st = two.go("restore", session.clone()).await.expect("restores");
             assert_eq!(
                 (&st["ended"], &st["unconfirmed"]),
@@ -515,8 +691,11 @@ async fn authenticator_code_is_asked_for_and_checked() {
 
 #[tokio::test]
 async fn organisation_collections_are_read_and_written() {
-    let a = register(pbkdf2()).await;
-    let t = token(&a).await;
+    collections_are_read_and_written(&register(pbkdf2()).await).await;
+}
+
+async fn collections_are_read_and_written(a: &Account) {
+    let t = token(a).await;
     let org_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
     let public = PublicKey::from_der(&a.public.clone().into()).expect("public key");
     #[allow(deprecated)]
@@ -527,7 +706,7 @@ async fn organisation_collections_are_read_and_written() {
     assert_eq!(s, 200, "{b}");
 
     let (e, _) = engine();
-    e.go("sign_in", login(&a)).await.expect("signs in");
+    e.go("sign_in", login(a)).await.expect("signs in");
     let sec = e.go("sections", Value::Null).await.expect("sections");
     assert_eq!(
         (
@@ -555,7 +734,7 @@ async fn organisation_collections_are_read_and_written() {
     e.go("save", json!({ "form": edit })).await.expect("edits");
 
     let (two, _) = engine();
-    two.go("sign_in", login(&a)).await.expect("second device");
+    two.go("sign_in", login(a)).await.expect("second device");
     let rows = two
         .go("list", json!({ "section": "collection", "id": col }))
         .await
@@ -567,6 +746,48 @@ async fn organisation_collections_are_read_and_written() {
             .expect("secret")["value"],
         "team two"
     );
+
+    // Into another collection, together with a new text: two requests, one save.
+    let org = sec["organizations"][0]["id"].as_str().expect("id");
+    let (_, raw) = post(Some(&t), reqwest::Method::GET, "api/sync", Value::Null).await;
+    let me = &raw["profile"]["organizations"][0]["organizationUserId"];
+    let name: EncString = "Second".encrypt_with_key(&org_key).expect("encrypts");
+    let (s, b) = post(
+        Some(&t),
+        reqwest::Method::POST,
+        &format!("api/organizations/{org}/collections"),
+        json!({ "name": name.to_string(), "groups": [],
+            "users": [{ "id": me, "readOnly": false, "hidePasswords": false, "manage": true }] }),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    two.go("sync", json!({ "force": true }))
+        .await
+        .expect("syncs");
+    let mut form = two
+        .go("edit_form", json!({ "id": id }))
+        .await
+        .expect("form");
+    form["login"]["password"] = json!("team three");
+    form["collectionIds"] = json!([b["id"]]);
+    two.go("save", json!({ "form": form }))
+        .await
+        .expect("moves");
+    for device in [&two, &e] {
+        let force = json!({ "force": true });
+        device.go("sync", force).await.expect("syncs");
+        let item = device.go("item", json!({ "id": id })).await.expect("item");
+        assert_eq!(item["collectionIds"], json!([b["id"]]));
+        let p = json!({ "id": id, "field": "password" });
+        let secret = device.go("secret", p).await.expect("secret");
+        assert_eq!(secret["value"], "team three");
+    }
+    for method in ["trash", "restore_item", "trash", "delete"] {
+        two.go(method, json!({ "id": id })).await.expect(method);
+    }
+    let force = json!({ "force": true });
+    e.go("sync", force).await.expect("syncs");
+    assert_eq!(e.go("list", json!({})).await, Ok(json!([])));
 }
 
 /// Not a test of its own: scripts/test-server.sh makes the account tests/app/LiveTest.cpp signs in to.

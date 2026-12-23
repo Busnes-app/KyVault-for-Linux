@@ -2,16 +2,17 @@
 //! Calls are thread-safe and block; the app makes slow ones from a worker thread.
 
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, OsStr, c_char},
+    os::unix::ffi::OsStrExt,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::Path,
     ptr,
 };
 
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
-use crate::engine::Engine;
+use crate::{engine::Engine, error::Error};
 
 pub struct KvCore {
     runtime: tokio::runtime::Runtime,
@@ -23,27 +24,34 @@ fn out(v: &Value) -> *mut c_char {
     CString::new(v.to_string()).map_or(ptr::null_mut(), CString::into_raw)
 }
 
+/// Makes the core, which then has the data folder for itself until `kv_destroy` or the end of the
+/// process. NULL when it cannot, with `{"error":{…}}` in `why`: `in_use` when another process has the
+/// folder, `folder` with the folder and the reason when it cannot be used safely. Nothing in it was read then.
+///
 /// # Safety
-/// `data_dir` must be a valid NUL-terminated string.
+/// `data_dir` must be a valid NUL-terminated string, and `why` a valid place for a pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kv_new(data_dir: *const c_char) -> *mut KvCore {
-    let dir = unsafe { CStr::from_ptr(data_dir) }
-        .to_string_lossy()
-        .into_owned();
+pub unsafe extern "C" fn kv_new(data_dir: *const c_char, why: *mut *mut c_char) -> *mut KvCore {
+    let dir = Path::new(OsStr::from_bytes(
+        unsafe { CStr::from_ptr(data_dir) }.to_bytes(),
+    ));
     let made = catch_unwind(|| {
+        // First, so that a process that may not go on has done nothing else.
+        let engine = Engine::open(dir)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
-            .ok()?;
-        Some(KvCore {
-            runtime,
-            engine: Engine::new(PathBuf::from(dir)),
-        })
+            .map_err(|_| Error::Internal("runtime"))?;
+        Ok(KvCore { runtime, engine })
     });
-    made.ok()
-        .flatten()
-        .map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(c)))
+    let error = match made {
+        Ok(Ok(core)) => return Box::into_raw(Box::new(core)),
+        Ok(Err(e)) => e,
+        Err(_) => Error::Internal("panic"),
+    };
+    unsafe { *why = out(&json!({ "error": error.to_json() })) };
+    ptr::null_mut()
 }
 
 /// # Safety

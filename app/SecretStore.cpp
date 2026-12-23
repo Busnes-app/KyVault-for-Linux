@@ -8,7 +8,6 @@ namespace {
 
 // Each app has its own entry. ctest and scripts/test-keyring.sh pin both.
 const QString kService = QStringLiteral(KY_APP_ID);
-const QString kKey = QStringLiteral("session");
 
 SecretStore::Result resultOf(const QKeychain::Job* job)
 {
@@ -25,35 +24,54 @@ SecretStore::Result resultOf(const QKeychain::Job* job)
 
 } // namespace
 
-KeyringStore::KeyringStore(QObject* parent)
+KeyringStore::KeyringStore(const QString& dataDir, QObject* parent)
     : SecretStore(parent)
+    , m_key(QStringLiteral("session ") + dataDir)
 {
     // Always the Secret Service, also on Plasma, where the library would prefer KWallet's own interface:
     // the same place with and without the sandbox, and the only one the Flatpak may talk to.
     qputenv("QTKEYCHAIN_BACKEND", "libsecret");
 }
 
+void KeyringStore::start(QKeychain::Job* job, std::function<void()> done)
+{
+    job->setKey(m_key);
+    m_open << job;
+    connect(job, &QKeychain::Job::finished, this, [this, job, done = std::move(done)] {
+        if (m_freeing == job)
+            return;
+        m_open.removeOne(job);
+        done();
+    });
+    job->start();
+}
+
+// The library makes one request at a time for the whole program, and starts the next one on this signal.
+// The job itself has to stay: the keyring's answer is written into it, whenever it comes.
+void KeyringStore::giveUp()
+{
+    if (m_open.isEmpty())
+        return;
+    m_freeing = m_open.takeFirst();
+    Q_EMIT m_freeing->finished(m_freeing);
+    m_freeing = nullptr;
+}
+
 void KeyringStore::read(std::function<void(Result, const QByteArray&)> done)
 {
     auto* job = new QKeychain::ReadPasswordJob(kService, this);
-    job->setKey(kKey);
-    connect(job, &QKeychain::Job::finished, this, [job, done] { done(resultOf(job), job->binaryData()); });
-    job->start();
+    start(job, [job, done] { done(resultOf(job), job->binaryData()); });
 }
 
 void KeyringStore::write(const QByteArray& value, std::function<void(Result)> done)
 {
     auto* job = new QKeychain::WritePasswordJob(kService, this);
-    job->setKey(kKey);
     job->setBinaryData(value);
-    connect(job, &QKeychain::Job::finished, this, [job, done] { done(resultOf(job)); });
-    job->start();
+    start(job, [job, done] { done(resultOf(job)); });
 }
 
 void KeyringStore::remove(std::function<void(Result)> done)
 {
     auto* job = new QKeychain::DeletePasswordJob(kService, this);
-    job->setKey(kKey);
-    connect(job, &QKeychain::Job::finished, this, [job, done] { done(resultOf(job)); });
-    job->start();
+    start(job, [job, done] { done(resultOf(job)); });
 }

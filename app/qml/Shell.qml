@@ -13,13 +13,14 @@ Item {
     property string page: "vault" // vault, generator, settings
     property string selected
     property bool editing: false
+    property string notice // about the selected item, after a save that was not complete
     property string editId
 
     // Moving on asks for the master password of a protected item again. Its editor belongs to it.
-    onSelectedChanged: Vault.get("close_item")
+    onSelectedChanged: { Vault.get("close_item"); notice = "" }
 
     function openItem(id) { if (!editing) selected = id }
-    function openEditor(id) { editId = id; editing = true }
+    function openEditor(id) { editId = id; editing = true; notice = "" }
     // Handles Escape and the phone's back gesture. Returns false when there is nothing to close.
     function goBack() {
         if (drawer.opened) drawer.close()
@@ -86,6 +87,7 @@ Item {
                 active: root.selected !== "" && !root.editing
                 sourceComponent: ItemDetail {
                     itemId: root.selected
+                    notice: root.notice
                     showBack: root.phone
                     onBack: root.selected = ""
                     onGone: root.selected = ""
@@ -102,7 +104,7 @@ Item {
                     folderId: sections.section === "folder" ? sections.sectionId : ""
                     collectionId: sections.section === "collection" ? sections.sectionId : ""
                     onClosed: root.editing = false
-                    onSaved: id => { root.editing = false; root.selected = id; Vault.toast(i18n("Saved")) }
+                    onSaved: (id, notice) => { root.editing = false; root.selected = id; root.notice = notice; if (!notice) Vault.toast(id ? i18n("Saved") : i18n("Saved. You can no longer see this item.")) }
                 }
             }
             Column {

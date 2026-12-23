@@ -8,7 +8,7 @@ Both sign in to a self-hosted server; neither can sign in to a hosted Krotri acc
 
 | Feature | Notes |
 | --- | --- |
-| Master-password sign-in | Self-hosted servers. PBKDF2 and Argon2id accounts |
+| Master-password sign-in | Self-hosted servers. PBKDF2 from 5,000 rounds, Argon2id from 2 rounds and 16 MiB; the server also allows 1 round and 15 MiB, which the SDK does not derive. Accounts with the newer keys (V2) as well |
 | Second step: authenticator app, email, YubiKey code, recovery code | Only the authenticator app is tested against a real server; for the others, what is asked for and sent |
 | Refusing Krotri addresses in the self-hosted form | Krotri build only |
 | Showing which server the account belongs to | Menu, Settings, lock screen |
@@ -18,13 +18,13 @@ Both sign in to a self-hosted server; neither can sign in to a hosted Krotri acc
 | Master-password prompt for protected items | Nothing but the list row is shown before it |
 | Password history | |
 | Folders | |
-| Shared collections: read, add and edit items | Read-only and hidden-password rights are respected |
+| Shared collections: read, add and edit items | Read-only and hidden-password rights are respected. Changing an item and its collections takes two requests; the app says when only the first one worked |
 | Search, favourites, trash, archive view | |
 | Verification codes | |
 | Password and passphrase generator | |
 | Clipboard clearing | With the KDE password-manager hint |
 | Lock: timeout, sleep, screen lock, by hand | |
-| Encrypted offline copy | Reading only |
+| Encrypted offline copy | Reading only. One running app at a time |
 | Themes: Heather or Busnes, Matter, Keystone, Forest, Damson, Nord | Light, dark or matching the system |
 | Demo | |
 

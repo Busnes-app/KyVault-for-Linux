@@ -37,11 +37,12 @@ struct UiRig
     FakeStore store;
     QSettings settings{dir.filePath(u"settings.ini"_s), QSettings::IniFormat};
     Theme theme{KY_BRAND_KROTRI};
-    VaultController vault{dir.filePath(u"data"_s), &store, &settings};
+    VaultController vault;
     QQmlApplicationEngine engine;
     QQuickWindow* window = nullptr;
 
-    UiRig()
+    explicit UiRig(const QString& data = {})
+        : vault(data.isEmpty() ? dir.filePath(u"data"_s) : data, &store, &settings)
     {
         setupEngine(engine, vault, theme);
         engine.load(QUrl(u"qrc:/qml/Main.qml"_s));

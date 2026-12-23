@@ -1,6 +1,7 @@
 // The real keyring code against a Secret Service on a private bus. Run by scripts/test-keyring.sh; it
 // refuses to run on the desktop's own bus, so it can never touch a person's keyring.
 #include "AppIds.h"
+#include "KeyringQueue.h"
 #include "SecretStore.h"
 
 #include <QGuiApplication>
@@ -16,7 +17,8 @@ class KeyringTest : public QObject
 {
     Q_OBJECT
     using R = SecretStore::Result;
-    KeyringStore m_store;
+    static inline const QString kEntry = u"session /home/person/data"_s; // the name both apps would give it there
+    KeyringStore m_store{u"/home/person/data"_s};
     std::pair<R, QByteArray> read()
     {
         std::optional<std::pair<R, QByteArray>> got;
@@ -36,7 +38,7 @@ class KeyringTest : public QObject
     {
         QKeychain::ReadPasswordJob job(app.id);
         job.setAutoDelete(false);
-        job.setKey(u"session"_s);
+        job.setKey(kEntry);
         QSignalSpy done(&job, &QKeychain::Job::finished);
         job.start();
         return done.wait(10000) ? job.binaryData() : "no answer";
@@ -63,7 +65,7 @@ private Q_SLOTS:
             QSKIP("needs a keyring");
         QKeychain::WritePasswordJob seed(otherApp.id);
         seed.setAutoDelete(false);
-        seed.setKey(u"session"_s);
+        seed.setKey(kEntry);
         seed.setBinaryData("theirs");
         QSignalSpy seeded(&seed, &QKeychain::Job::finished);
         seed.start();
@@ -79,10 +81,58 @@ private Q_SLOTS:
 
         QKeychain::DeletePasswordJob clean(otherApp.id); // the next run may be the other app's
         clean.setAutoDelete(false);
-        clean.setKey(u"session"_s);
+        clean.setKey(kEntry);
         QSignalSpy cleaned(&clean, &QKeychain::Job::finished);
         clean.start();
         QVERIFY(cleaned.wait(10000));
+    }
+    void everyDataFolderHasItsOwnEntry()
+    {
+        if (qEnvironmentVariable("KY_NO_SERVICE") == u"1"_s)
+            QSKIP("needs the service");
+        QVERIFY(wait([&](auto done) { m_store.write("mine", done); }) == R::Ok);
+        KeyringStore other(u"/home/person/.var/app/data"_s);
+        std::optional<R> got;
+        other.read([&](R r, const QByteArray&) { got = r; });
+        QTRY_VERIFY(got.has_value());
+        QVERIFY(*got == R::NotFound);
+        QVERIFY(wait([&](auto done) { other.remove(done); }) != R::Unavailable);
+        QVERIFY(read() == std::pair(R::Ok, QByteArray("mine")));
+        QVERIFY(wait([&](auto done) { m_store.remove(done); }) == R::Ok);
+    }
+    // The throwaway service never answers a request with "never" in it, and one with "late" after three seconds.
+    void aKeyringThatDoesNotAnswerHoldsNothingUp()
+    {
+        if (qEnvironmentVariable("KY_NO_SERVICE") == u"1"_s)
+            QSKIP("needs the service");
+        KeyringQueue queue(&m_store);
+        queue.setDeadline(std::chrono::seconds(1));
+        QStringList told;
+        const auto change = [&](const QByteArray& value) {
+            queue.write(value, [&told, value](R r) { told << QString::fromLatin1(value) + (r == R::Ok ? u" done"_s : u" failed"_s); });
+        };
+        change("never");
+        QTRY_COMPARE_WITH_TIMEOUT(told, QStringList{u"never failed"_s}, 5000);
+        change("next");
+        QTRY_COMPARE_WITH_TIMEOUT(told.last(), u"next done"_s, 5000);
+        QVERIFY(read() == std::pair(R::Ok, QByteArray("next")));
+
+        // Late, and still the newest: it counts.
+        change("late one");
+        QTRY_COMPARE_WITH_TIMEOUT(told.last(), u"late one failed"_s, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(told.last(), u"late one done"_s, 5000);
+        QVERIFY(read() == std::pair(R::Ok, QByteArray("late one")));
+
+        // Late, and the person has signed out since: nothing stays.
+        change("late two");
+        QTRY_COMPARE_WITH_TIMEOUT(told.last(), u"late two failed"_s, 5000);
+        queue.remove([&](R r) { told << (r == R::Ok ? u"removed"_s : u"not removed"_s); });
+        QTRY_COMPARE_WITH_TIMEOUT(told.last(), u"removed"_s, 5000);
+        const auto before = told.size();
+        QTRY_COMPARE_WITH_TIMEOUT(told.size(), before + 1, 5000); // made once more, on top of the late one
+        QCOMPARE(told.last(), u"removed"_s);
+        QVERIFY(read().first == R::NotFound);
+        QVERIFY(!queue.stored());
     }
 };
 int main(int argc, char** argv)

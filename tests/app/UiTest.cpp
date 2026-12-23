@@ -74,6 +74,52 @@ private Q_SLOTS:
             look(r, u"keyring-remains"_s);
         }
     }
+    // What the app says when a start may not go on, when it deleted a copy, and after half a save.
+    void whatDidNotWorkIsSaid()
+    {
+        QTemporaryDir place;
+        const QString open = place.filePath(u"shared by a group"_s);
+        const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        const auto show = [&](UiRig& u, const QString& object, const QString& shot, const QStringList& words) {
+            for (const auto& [w, h, scheme] : {std::tuple{360, 720, u"light"_s}, {720, 360, u"dark"_s}, {1280, 800, u"light"_s}}) {
+                m_tag = u"%1x%2-%3"_s.arg(w).arg(h).arg(scheme);
+                u.theme.setScheme(scheme);
+                u.size(w, h);
+                QTRY_VERIFY(u.find(object));
+                for (const QString& word : words)
+                    QVERIFY2(u.find(object)->property("text").toString().contains(word), qPrintable(word));
+                look(u, shot);
+            }
+        };
+        // One after the other: the screens find their controller by its name, so there is one at a time.
+        {
+            UiRig second;
+            second.vault.giveUp();
+            show(second, u"blocked"_s, u"blocked"_s, {QStringLiteral(KY_BRAND_NAME)});
+            QVERIFY(second.find(u"close"_s) && !second.find(u"signIn"_s) && !second.find(u"unlock"_s));
+        }
+        QVERIFY(QDir().mkpath(open) && QFile::setPermissions(open, all | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther));
+        {
+            UiRig unsafe(open + u"/data"_s);
+            show(unsafe, u"blocked"_s, u"blocked-folder"_s, {open, u"chmod o-w '"_s + open + u'\''});
+        }
+
+        UiRig r;
+        QFile f(r.dir.filePath(u"data/vault.cache"_s));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("one\nsealed") > 0);
+        f.close();
+        r.vault.start();
+        show(r, u"dropped"_s, u"dropped"_s, {});
+        r.vault.run(u"start_demo"_s, {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        r.open(u"Home Wi-Fi"_s);
+        auto* shell = qvariant_cast<QQuickItem*>(r.find(u"view"_s)->property("item"));
+        const QString words = u"The item was saved. Its collections were not changed."_s;
+        QVERIFY(shell->setProperty("notice", words));
+        show(r, u"notice"_s, u"notice"_s, {words});
+        r.open(u"Example Shop"_s);
+        QVERIFY(!r.find(u"notice"_s)); // it was about the other one
+    }
     void everyScreen_data()
     {
         QTest::addColumn<int>("w");

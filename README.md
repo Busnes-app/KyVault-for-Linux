@@ -61,7 +61,13 @@ Report security problems as described in [SECURITY.md](SECURITY.md).
 - The encrypted offline copy: `~/.var/app/com.krotri.vault/data/com.krotri.vault/vault.cache`.
   KyVault has `com.kysecurity.vault` in both places.
   `vault.offline` beside it says that it may be opened without asking the server first.
-  Signing out deletes both, together with the keyring entry.
+  Signing out deletes both, together with the keyring entry. The app says so when it cannot delete one of them.
+- `vault.lock` in the same folder is empty. The running app keeps it locked, so that a second one cannot work with the
+  same vault. It stays when you sign out.
+
+The app does not start when other users of the computer could exchange one of the folders on the way there, for example
+because a group with other people in it may write to your home folder. It then shows the folder and the command that
+changes this. In the Flatpak it cannot see who is in a group, so there it refuses every folder that a group may write to.
 
 ## Licence
 

@@ -29,7 +29,7 @@ info = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(XML).interfaces}
 items, count = {}, 0  # path -> [attributes, secret bytes, content type, registration]
 
 
-def call(bus, _sender, path, _iface, method, args, inv):
+def call(bus, _sender, path, _iface, method, args, inv, again=False):
     global count
     a = args.unpack()
     asked = a[0] if method == "SearchItems" else a[0][S + "Item.Attributes"] if method == "CreateItem" else None
@@ -49,6 +49,11 @@ def call(bus, _sender, path, _iface, method, args, inv):
     elif method == "ReadAlias":
         out = GLib.Variant("(o)", (COLL,))
     elif method == "CreateItem":
+        if b"never" in bytes(a[1][2]):
+            return
+        if b"late" in bytes(a[1][2]) and not again:
+            GLib.timeout_add(3000, lambda: call(bus, _sender, path, _iface, method, args, inv, True))
+            return
         attributes = a[0][S + "Item.Attributes"]
         item = next((p for p, i in items.items() if i[0] == attributes), None)
         if not item:
