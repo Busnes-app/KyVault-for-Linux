@@ -32,6 +32,9 @@ items, count = {}, 0  # path -> [attributes, secret bytes, content type, registr
 def call(bus, _sender, path, _iface, method, args, inv):
     global count
     a = args.unpack()
+    asked = a[0] if method == "SearchItems" else a[0][S + "Item.Attributes"] if method == "CreateItem" else None
+    if asked:  # two-apps.py looks here for who asked for whose entry
+        print(method, asked.get("server"), flush=True)
     if method == "OpenSession":
         if a[0] != "plain":
             inv.return_dbus_error("org.freedesktop.DBus.Error.NotSupported", "plain only")
