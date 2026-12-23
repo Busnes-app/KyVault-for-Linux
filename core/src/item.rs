@@ -156,13 +156,17 @@ fn card_subtitle(c: &CardView) -> String {
     }
 }
 
-/// Text searched by the list: name, subtitle, notes of non-reprompt items, and web addresses.
-pub fn search_text(v: &CipherView) -> String {
+/// Text searched by the list: name, subtitle, web addresses and notes. A search that finds an item says
+/// something about its text, so a protected one is found only by what its row shows, until `granted`.
+pub fn search_text(v: &CipherView, granted: bool) -> String {
     let mut t = format!(
         "{}\n{}",
         v.name,
         summary(v)["subtitle"].as_str().unwrap_or_default()
     );
+    if v.reprompt == CipherRepromptType::Password && !granted {
+        return t.to_lowercase();
+    }
     for u in v
         .login
         .iter()
@@ -172,9 +176,7 @@ pub fn search_text(v: &CipherView) -> String {
         t.push('\n');
         t.push_str(u);
     }
-    if v.reprompt != CipherRepromptType::Password
-        && let Some(n) = &v.notes
-    {
+    if let Some(n) = &v.notes {
         t.push('\n');
         t.push_str(n);
     }

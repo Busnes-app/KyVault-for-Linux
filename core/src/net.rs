@@ -20,6 +20,17 @@ const DEVICE_TYPE: &str = "8";
 pub const SYNC_LIMIT: usize = 64 * 1024 * 1024;
 pub const ANSWER_LIMIT: usize = 4 * 1024 * 1024;
 
+/// What a server said about an account that it does not serve any more. KyVault's own server says
+/// neither while a session goes on: it ends the session and gives no reason.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Refused {
+    /// It no longer exists.
+    Removed,
+    /// Somebody switched it off.
+    Disabled,
+}
+
 /// Everything needed to continue a session. Lives in the desktop keyring or in memory, never in a file.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Session {
@@ -36,6 +47,9 @@ pub struct Session {
     /// The server ended it: the copy stays, and opens only after a new sign-in.
     #[serde(default)]
     pub ended: bool,
+    /// The server refused the account: the copy stays, and opens only after the server said otherwise.
+    #[serde(default)]
+    pub refused: Option<Refused>,
     #[serde(default)]
     pub two_factor_remember: Option<String>,
     #[serde(skip)]
@@ -222,6 +236,7 @@ impl Http {
             user_id: String::new(),
             cache_version: 0,
             ended: false,
+            refused: None,
             two_factor_remember: text("TwoFactorToken"),
         })
     }
@@ -246,7 +261,9 @@ impl Http {
         }
     }
 
-    /// Replaces the access token. Only a definite refusal ends the session.
+    /// Replaces the access token. Only a definite refusal ends the session. The usual one is
+    /// `invalid_grant` and nothing else. It is the same for a session that expired, a new password, and an
+    /// account that was switched off or removed, so nothing is concluded from it.
     pub async fn refresh(&self, s: &mut Session) -> Result<()> {
         let url = Self::url(&s.server, "identity/connect/token")?;
         let form = [
@@ -363,7 +380,10 @@ fn plain_error(status: StatusCode, body: &Value) -> Error {
     if let Some(e) = known_error(status, body) {
         return e;
     }
+    // A server's own error page for programs has a code and no message.
+    let refusal = body.pointer("/error/code").is_some_and(Value::is_number);
     match server_text(body) {
+        _ if refusal && status.is_client_error() => Error::Server(status.as_u16()),
         Some(_) => Error::Server(status.as_u16()),
         None if status.is_server_error() => Error::Offline,
         None => Error::NotAVault,

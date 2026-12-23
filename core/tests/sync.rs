@@ -12,11 +12,49 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::Go;
-use kyvault_core::{cache, data::VaultData, demo, engine::Engine, error::Error};
+use bitwarden_core::{
+    Client, key_management::account_cryptographic_state::WrappedAccountCryptographicState,
+};
+use bitwarden_crypto::{
+    EncString, KeyDecryptable, KeyEncryptable, MasterKey, PrivateKey, SymmetricCryptoKey,
+    SymmetricKeyAlgorithm, UnsignedSharedKey,
+};
+use bitwarden_vault::VaultClientExt;
+use common::{Go, answers};
+use kyvault_core::{
+    cache,
+    data::{self, VaultData},
+    demo,
+    engine::Engine,
+    error::Error,
+    keys::unlock_client,
+};
 use serde_json::{Value, json};
 
+/// How the account stands with the server. While a session goes on, KyVault's server gives all but the
+/// first and the last the same two answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Standing {
+    Good,
+    Removed,
+    Disabled,
+    NewStamp,
+    SignedOut,
+    Expired,
+    /// The organisation is suspended, and the account with it for now.
+    Suspended,
+}
+
+const OVER: [Standing; 5] = [
+    Standing::Removed,
+    Standing::Disabled,
+    Standing::NewStamp,
+    Standing::SignedOut,
+    Standing::Expired,
+];
+
 struct World {
+    standing: Standing,
     revision: Value,
     sync: Value,
     kdf: Value,
@@ -55,7 +93,23 @@ impl World {
         if call.contains("/prelogin") {
             return (200, self.kdf.clone());
         }
+        if call.contains("/api/") {
+            match self.standing {
+                Standing::Good => {}
+                Standing::Suspended => return (403, answers::forbidden()),
+                _ => return (401, answers::unauthorized()),
+            }
+        }
         if call.contains("/connect/token") {
+            if self.standing != Standing::Good && body.contains("grant_type=refresh_token") {
+                return (400, answers::ended());
+            }
+            match self.standing {
+                Standing::Removed => return (400, answers::no_login(answers::WRONG_LOGIN)),
+                Standing::Disabled => return (400, answers::no_login(answers::SWITCHED_OFF)),
+                Standing::Suspended => {}
+                _ => self.standing = Standing::Good,
+            }
             if !self.providers.is_empty()
                 && !body.contains("two_factor_token")
                 && body.contains("password")
@@ -133,6 +187,7 @@ fn server(data: &VaultData) -> Server {
             "masterKeyEncryptedUserKey": data.unlock.master_key_wrapped_user_key.to_string() } },
     });
     let world = Arc::new(Mutex::new(World {
+        standing: Standing::Good,
         revision: json!(1000),
         sync,
         kdf,
@@ -246,7 +301,11 @@ fn dir(name: &str) -> PathBuf {
 /// Signed in on a server that has the sample vault, with an offline copy on disk.
 async fn signed_in(name: &str) -> (Server, Arc<Engine>, PathBuf) {
     let (data, _) = demo::create().await.expect("sample data");
-    let s = server(&data);
+    signed_in_with(name, &data).await
+}
+
+async fn signed_in_with(name: &str, data: &VaultData) -> (Server, Arc<Engine>, PathBuf) {
+    let s = server(data);
     let d = dir(name);
     let e = Arc::new(Engine::new(d.clone()));
     let st = e.go("sign_in", s.login()).await.expect("signs in");
@@ -278,6 +337,31 @@ async fn form_of(e: &Engine, id: &str) -> Value {
 
 async fn sync(e: &Engine) -> Result<Value, Error> {
     e.go("sync", json!({ "force": false })).await
+}
+
+fn password() -> Value {
+    json!({ "password": demo::PASSWORD })
+}
+
+/// Nothing answers.
+fn outage() -> Vec<(&'static str, u16, Value)> {
+    vec![("", 503, Value::Null)]
+}
+
+/// The app started again, with this entry in the keyring.
+async fn restarted(d: &Path, session: &Value) -> Engine {
+    let e = Engine::new(d.to_owned());
+    let st = e.go("restore", session.clone()).await.expect("restores");
+    assert_eq!(st["phase"], "locked");
+    e
+}
+
+fn assert_locked(e: &Engine, d: &Path, copy: &[u8]) {
+    assert_eq!(
+        (&e.status()["phase"], e.keys_in_use()),
+        (&json!("locked"), 0)
+    );
+    assert_eq!(std::fs::read(cache::path(d)).expect("the copy stays"), copy);
 }
 
 fn spawn(
@@ -449,55 +533,73 @@ async fn a_change_the_server_knows_first_is_a_conflict_too() {
     );
 }
 
-/// Locked, the copy untouched, and neither the password nor a restart opens it.
-async fn assert_ended(e: &Engine, d: &Path, copy: &[u8]) {
-    let st = e.status();
-    assert_eq!(
-        (&st["phase"], &st["ended"], e.keys_in_use()),
-        (&json!("locked"), &json!(true), 0)
-    );
-    let password = json!({ "password": demo::PASSWORD });
-    assert_eq!(
-        e.go("unlock", password.clone()).await,
-        Err(Error::SessionEnded)
-    );
-    assert_eq!(std::fs::read(cache::path(d)).expect("the copy stays"), copy);
+/// Locked, the copy untouched, and neither the password nor a restart opens it: not with the entry the
+/// keyring takes now, and not with `old`, when the keyring took nothing since.
+async fn assert_ended(s: &Server, e: &Engine, d: &Path, copy: &[u8], old: &Value) {
+    assert_locked(e, d, copy);
+    assert_eq!(e.status()["ended"], true);
+    assert_eq!(e.go("unlock", password()).await, Err(Error::SessionEnded));
     let stored = e.take_session().expect("changed").expect("kept");
     assert_eq!(
         (&stored["ended"], &stored["refresh_token"]),
         (&json!(true), &json!(""))
     );
-    let again = Engine::new(d.to_owned());
-    let st = again.go("restore", stored).await.expect("restores");
+    let again = restarted(d, &stored).await;
+    let st = again.status();
     assert_eq!(
-        (&st["phase"], &st["ended"], &st["email"]),
-        (&json!("locked"), &json!(true), &json!(demo::EMAIL))
+        (&st["ended"], &st["email"]),
+        (&json!(true), &json!(demo::EMAIL))
     );
     assert_eq!(
-        again.go("unlock", password).await,
+        again.go("unlock", password()).await,
         Err(Error::SessionEnded),
         "after a restart"
     );
+    assert_locked(&again, d, copy);
+    assert_asks_first(s, d, copy, old, Error::SessionEnded).await;
+}
+
+/// With an entry that knows nothing of a refusal: closed without the server, and closed while the
+/// server still says no.
+async fn assert_asks_first(s: &Server, d: &Path, copy: &[u8], old: &Value, no: Error) {
+    assert_eq!(
+        (&old["ended"], &old["refused"]),
+        (&json!(false), &Value::Null)
+    );
+    let again = restarted(d, old).await;
+    let st = again.status();
+    assert_eq!(
+        (&st["unconfirmed"], &st["ended"]),
+        (&json!(true), &json!(false))
+    );
+    let before = std::mem::replace(&mut s.world.lock().expect("world").instead, outage());
+    assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
+    assert_locked(&again, d, copy);
+    s.set(|w| w.instead = before);
+    assert_eq!(again.go("unlock", password()).await, Err(no));
+    assert_locked(&again, d, copy);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ended_session_locks_and_keeps_the_copy() {
-    for name in ["stamp", "refused", "expired"] {
-        let (s, e, d) = signed_in(name).await;
-        let _ = e.take_session();
+    for standing in OVER {
+        let (s, e, d) = signed_in(&format!("{standing:?}")).await;
+        let old = e.take_session().expect("changed").expect("session");
         let copy = std::fs::read(cache::path(&d)).expect("reads");
-        s.change(|w| match name {
-            "stamp" => w.sync["profile"]["securityStamp"] = json!("two"),
-            "refused" => {
-                w.instead = vec![("/api/", 401, Value::Null), ("/token", 401, Value::Null)];
-            }
-            _ => {
-                let old = json!({ "error": "invalid_grant" });
-                w.instead = vec![("/api/", 401, Value::Null), ("/token", 400, old)];
+        s.change(|w| {
+            w.standing = standing;
+            if standing == Standing::NewStamp {
+                w.sync["profile"]["securityStamp"] = json!("two");
             }
         });
-        assert_eq!(sync(&e).await, Err(Error::SessionEnded), "{name}");
-        assert_ended(&e, &d, &copy).await;
+        assert_eq!(sync(&e).await, Err(Error::SessionEnded), "{standing:?}");
+        assert_ended(&s, &e, &d, &copy, &old).await;
+        // The answers do not differ, so nothing is claimed about the account.
+        let st = e.status();
+        assert_eq!(
+            (&st["removed"], &st["disabled"]),
+            (&json!(false), &json!(false))
+        );
 
         // It asks nobody any more, and a sign-in that fails changes nothing.
         let asked = s.count("/api/");
@@ -505,10 +607,21 @@ async fn an_ended_session_locks_and_keeps_the_copy() {
         assert_eq!(s.count("/api/"), asked);
         s.set(|w| w.instead = vec![("/token", 503, Value::Null)]);
         assert_eq!(e.go("sign_in", s.login()).await, Err(Error::Offline));
-        assert_eq!(std::fs::read(cache::path(&d)).expect("stays"), copy);
+        s.set(|w| w.instead.clear());
+        // Only here does the server say more, and only about these two.
+        let no = match standing {
+            Standing::Removed => Some(Error::WrongPassword),
+            Standing::Disabled => Some(Error::AccountDisabled),
+            _ => None,
+        };
+        if let Some(no) = no {
+            assert_eq!(e.go("sign_in", s.login()).await, Err(no));
+            assert_eq!(e.status()["ended"], true);
+            assert_locked(&e, &d, &copy);
+            s.set(|w| w.standing = Standing::Good);
+        }
 
         // The same account again: open, and the copy is replaced.
-        s.set(|w| w.instead.clear());
         let st = e.go("sign_in", s.login()).await.expect("signs in again");
         assert_eq!(
             (&st["phase"], &st["ended"]),
@@ -516,19 +629,174 @@ async fn an_ended_session_locks_and_keeps_the_copy() {
         );
         let stored = e.take_session().expect("changed").expect("session");
         assert_eq!(stored["ended"], false);
+        assert!(
+            !cache::offline_allowed(&d),
+            "before the keyring has the key"
+        );
         e.go("persist", json!({ "on": true })).await.expect("keeps");
         assert_ne!(std::fs::read(cache::path(&d)).expect("reads"), copy);
-        let again = Engine::new(d.clone());
-        again.go("restore", stored).await.expect("restores");
-        again
-            .go("unlock", json!({ "password": demo::PASSWORD }))
+        s.set(|w| w.instead = outage());
+        restarted(&d, &stored)
+            .await
+            .go("unlock", password())
             .await
             .expect("opens offline again");
 
         // Leaving is what deletes it.
         e.go("sign_out", Value::Null).await.expect("signs out");
-        assert!(!cache::path(&d).exists());
+        assert_eq!(std::fs::read_dir(&d).expect("lists").count(), 0);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_stamp_ends_the_session_even_when_the_server_goes_on() {
+    let (s, e, d) = signed_in("stamp").await;
+    let old = e.take_session().expect("changed").expect("session");
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    s.change(|w| w.sync["profile"]["securityStamp"] = json!("two"));
+    assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+    assert_ended(&s, &e, &d, &copy, &old).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_organisation_is_not_an_ended_session() {
+    let (s, e, d) = signed_in("suspended").await;
+    let old = e.take_session().expect("changed").expect("session");
+    s.set(|w| w.standing = Standing::Suspended);
+    assert_eq!(sync(&e).await, Err(Error::Server(403)));
+    assert_eq!(e.status()["phase"], "unlocked");
+    e.go("lock", Value::Null).await.expect("locks");
+    e.go("unlock", password()).await.expect("opens offline");
+    // Once the access token is used up, the answer is that of a session that is over.
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    let later = restarted(&d, &old).await;
+    assert_eq!(sync(&later).await, Err(Error::SessionEnded));
+    assert_ended(&s, &later, &d, &copy, &old).await;
+}
+
+/// Not a test of its own: the app that `a_refusal_outlives_a_killed_app` kills.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_refusal_outlives_a_killed_app"]
+async fn an_app_to_be_killed() {
+    let Ok(given) = std::env::var("KYVAULT_TEST_APP") else {
+        return;
+    };
+    let given: Value = serde_json::from_str(&given).expect("json");
+    let d = PathBuf::from(given["dir"].as_str().expect("folder"));
+    let e = restarted(&d, &given["session"]).await;
+    e.go("unlock", password()).await.expect("opens offline");
+    assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// The app is stopped as soon as the refusal is on the disk, so the keyring never hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_outlives_a_killed_app() {
+    use std::process::{Command, Stdio};
+    let (s, e, d) = signed_in("killed").await;
+    let old = e.take_session().expect("changed").expect("session");
+    drop(e);
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    s.set(|w| w.standing = Standing::Disabled);
+    assert!(cache::offline_allowed(&d));
+    let mut app = Command::new(std::env::current_exe().expect("this test"))
+        .args(["an_app_to_be_killed", "--exact", "--ignored"])
+        .env(
+            "KYVAULT_TEST_APP",
+            json!({ "dir": d, "session": old }).to_string(),
+        )
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("starts");
+    let start = Instant::now();
+    while cache::offline_allowed(&d) && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    app.kill().expect("kills");
+    app.wait().expect("ends");
+    assert!(!cache::offline_allowed(&d), "it never said no");
+    assert_asks_first(&s, &d, &copy, &old, Error::SessionEnded).await;
+}
+
+/// Every state a stop between two steps can leave behind, with the entry from before the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_written_refusal_or_permission_asks_the_server() {
+    let (s, e, d) = signed_in("half").await;
+    let old = e.take_session().expect("changed").expect("session");
+    drop(e);
+    let copy = std::fs::read(cache::path(&d)).expect("reads");
+    let file = d.join("vault.offline");
+    for left in [Some(""), Some("allow"), None] {
+        // The refusal from the round before has removed it already.
+        let _ = std::fs::remove_file(&file);
+        if let Some(text) = left {
+            std::fs::write(&file, text).expect("writes");
+            let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            std::fs::set_permissions(&file, private).expect("mode");
+        }
+        s.set(|w| w.standing = Standing::Expired);
+        assert_asks_first(&s, &d, &copy, &old, Error::SessionEnded).await;
+    }
+    // The server confirms the account: open, and offline from the next start on.
+    s.set(|w| w.standing = Standing::Good);
+    let e = restarted(&d, &old).await;
+    let asked = s.count("/api/sync");
+    let st = e.go("unlock", password()).await.expect("opens");
+    assert_eq!(
+        (&st["phase"], &st["unconfirmed"]),
+        (&json!("unlocked"), &json!(false))
+    );
+    assert_eq!(s.count("/api/sync"), asked + 1, "a whole sync");
+    s.set(|w| w.instead = outage());
+    let e = restarted(&d, &old).await;
+    e.go("unlock", password()).await.expect("opens offline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_cannot_be_written_leaves_it_to_the_keyring() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, e, d) = signed_in("stuck").await;
+    let _ = e.take_session();
+    let mode = |p: &Path, m| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).expect("mode");
+    };
+    let file = d.join("vault.offline");
+    mode(&file, 0o400);
+    mode(&d, 0o500);
+    s.set(|w| w.standing = Standing::Expired);
+    assert_eq!(sync(&e).await, Err(Error::SessionEnded));
+    mode(&d, 0o700);
+    mode(&file, 0o600);
+    assert!(cache::offline_allowed(&d), "it could be written after all");
+    let stored = e.take_session().expect("changed").expect("kept");
+    let again = restarted(&d, &stored).await;
+    assert_eq!(
+        again.go("unlock", password()).await,
+        Err(Error::SessionEnded)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_account_the_keyring_took_is_kept() {
+    let (data, _) = demo::create().await.expect("sample data");
+    let s = server(&data);
+    let d = dir("late-keyring");
+    let e = Engine::new(d.clone());
+    e.go("sign_in", s.login()).await.expect("signs in");
+    let (first, _) = e.take_session_of().expect("changed");
+    e.go("sign_out", Value::Null).await.expect("signs out");
+    e.go("sign_in", s.login()).await.expect("signs in");
+    let late = json!({ "on": true, "account": first });
+    assert_eq!(e.go("persist", late).await, Err(Error::Superseded));
+    let unnamed = json!({ "on": true, "account": null });
+    assert_eq!(e.go("persist", unnamed).await, Err(Error::Superseded));
+    assert_eq!(e.status()["stored"], false);
+    assert!(!cache::path(&d).exists());
+    let (second, _) = e.take_session_of().expect("changed");
+    e.go("persist", json!({ "on": true, "account": second }))
+        .await
+        .expect("keeps");
+    assert!(cache::path(&d).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -555,34 +823,250 @@ async fn after_an_ended_session_another_account_gets_nothing_of_the_old_copy() {
     assert!(open(&new).await.is_err(), "the old copy was opened");
 }
 
+/// Another compatible server may say in so many words what KyVault's own does not.
+#[derive(Clone, Copy, Debug)]
+enum Words {
+    Removed,
+    Disabled,
+}
+
+impl Words {
+    fn say(self, w: &mut World) {
+        match self {
+            Self::Removed => w.revision = json!(-62_135_596_800_000_i64),
+            Self::Disabled => {
+                let no = answers::no_login(answers::SWITCHED_OFF);
+                w.instead = vec![("/api/", 401, Value::Null), ("/token", 400, no)];
+            }
+        }
+    }
+
+    fn error(self) -> Error {
+        match self {
+            Self::Removed => Error::AccountRemoved,
+            Self::Disabled => Error::AccountDisabled,
+        }
+    }
+}
+
+/// The server serves the account again.
+fn serve(w: &mut World) {
+    w.instead.clear();
+    w.revision = json!(2000);
+}
+
+/// Refused in words: the session, the folder, and the entries from before and after.
+async fn refused(
+    name: &str,
+    words: Words,
+    data: &VaultData,
+) -> (Server, Arc<Engine>, PathBuf, [Value; 2]) {
+    let (s, e, d) = signed_in_with(&format!("{name}-{words:?}"), data).await;
+    let old = e.take_session().expect("changed").expect("session");
+    s.set(|w| words.say(w));
+    assert_eq!(sync(&e).await, Err(words.error()));
+    let new = e.take_session().expect("changed").expect("kept");
+    (s, e, d, [old, new])
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_account_that_is_switched_off_locks_and_keeps_the_copy() {
-    let (s, e, d) = signed_in("disabled").await;
-    let copy = std::fs::read(cache::path(&d)).expect("reads");
-    let password = json!({ "password": demo::PASSWORD });
-    let no = |text: &str| json!({ "error": "invalid_grant", "message": text });
-    // An organisation that is suspended is something else.
-    let org = no("This organization has been disabled");
+async fn an_account_refused_in_words_stays_locked_until_it_is_served() {
+    let (data, _) = demo::create().await.expect("sample data");
+    for words in [Words::Removed, Words::Disabled] {
+        let (s, e, d, [old, new]) = refused("words", words, &data).await;
+        let copy = std::fs::read(cache::path(&d)).expect("stays");
+        let says = |st: &Value| {
+            let (name, other) = match words {
+                Words::Removed => ("removed", "disabled"),
+                Words::Disabled => ("disabled", "removed"),
+            };
+            (st[name] == true, st[other] == true, st["ended"] == true)
+        };
+        assert_eq!(says(&e.status()), (true, false, false));
+        assert_eq!(e.go("unlock", password()).await, Err(words.error()));
+        assert_locked(&e, &d, &copy);
+
+        // After a restart it is still said, and an outage opens nothing.
+        let again = restarted(&d, &new).await;
+        assert_eq!(says(&again.status()), (true, false, false));
+        assert_eq!(again.go("unlock", password()).await, Err(words.error()));
+        s.set(|w| w.instead = outage());
+        assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
+        assert_locked(&again, &d, &copy);
+        // The entry alone is enough, should the permission have stayed.
+        cache::allow_offline(&d).expect("allows");
+        let again = restarted(&d, &new).await;
+        assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
+        cache::forbid_offline(&d).expect("forbids");
+        // And without the keyring the missing permission is.
+        s.set(|w| {
+            serve(w);
+            words.say(w);
+        });
+        assert_asks_first(&s, &d, &copy, &old, words.error()).await;
+
+        // A revision alone does not confirm it: without the sync it stays closed.
+        s.set(|w| {
+            serve(w);
+            w.instead = vec![("/api/sync", 503, Value::Null)];
+        });
+        assert_eq!(again.go("unlock", password()).await, Err(Error::Offline));
+        assert_locked(&again, &d, &copy);
+        s.set(serve);
+        let st = again.go("unlock", password()).await.expect("opens");
+        assert_eq!(says(&st), (false, false, false));
+        let stored = again.take_session().expect("changed").expect("session");
+        assert_eq!(stored["refused"], Value::Null);
+        s.set(|w| w.instead = outage());
+        let last = restarted(&d, &stored).await;
+        last.go("unlock", password()).await.expect("offline again");
+        last.go("sign_out", Value::Null).await.expect("signs out");
+        assert!(!cache::path(&d).exists());
+    }
+}
+
+/// Between the refusal and the first good answer the password or the keys may have changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_is_back_is_compared_before_it_opens() {
+    let (data, client) = demo::create().await.expect("sample data");
+    for words in [Words::Removed, Words::Disabled] {
+        for restart in [false, true] {
+            let name = format!("back-{restart}");
+            let (s, mut e, d, [_, new]) = refused(&name, words, &data).await;
+            let copy = std::fs::read(cache::path(&d)).expect("stays");
+            if restart {
+                e = Arc::new(restarted(&d, &new).await);
+            }
+            s.set(|w| {
+                serve(w);
+                w.sync["profile"]["securityStamp"] = json!("two");
+            });
+            assert_eq!(e.go("unlock", password()).await, Err(Error::SessionEnded));
+            assert_locked(&e, &d, &copy);
+            assert_eq!(e.status()["ended"], true);
+
+            let (s, mut e, d, [_, new]) = refused(&format!("{name}-keys"), words, &data).await;
+            if restart {
+                e = Arc::new(restarted(&d, &new).await);
+            }
+            let rotated = rotate_organisation(&data, &client).await;
+            s.set(|w| {
+                serve(w);
+                rotated.put(w);
+            });
+            let st = e.go("unlock", password()).await.expect("opens the new one");
+            assert_eq!(
+                (&st["phase"], &st["unreadable"]),
+                (&json!("unlocked"), &json!(0))
+            );
+            let id = id_of(&e, "Home Wi-Fi").await;
+            assert_eq!(secret(&e, &id).await, "sample-Pebble-58-orchard");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_organisation_in_words_is_not_the_account() {
+    let (s, e, _) = signed_in("organisation-words").await;
+    let org = answers::no_login("This organization has been disabled");
     s.set(|w| w.instead = vec![("/revision-date", 400, org)]);
     assert_eq!(sync(&e).await, Err(Error::Server(400)));
     assert_eq!(e.status()["phase"], "unlocked");
+}
 
-    let user = no("This user has been disabled");
-    s.set(|w| w.instead = vec![("/api/", 401, Value::Null), ("/token", 400, user)]);
-    assert_eq!(sync(&e).await, Err(Error::AccountDisabled));
-    let st = e.status();
+/// The organisation with another key under the same ID, and everything in it sealed anew.
+struct Rotated {
+    client: Client,
+    key: Value,
+    items: Vec<Value>,
+    collection: String,
+}
+
+async fn rotate_organisation(data: &VaultData, old: &Client) -> Rotated {
+    let user = MasterKey::derive(demo::PASSWORD, &data.unlock.salt, &data.unlock.kdf)
+        .and_then(|k| k.decrypt_user_key(data.unlock.master_key_wrapped_user_key.clone()))
+        .expect("user key");
+    let WrappedAccountCryptographicState::V1 { private_key } = &data.account_keys else {
+        panic!("another kind of account");
+    };
+    let der: Vec<u8> = private_key.decrypt_with_key(&user).expect("private key");
+    let public = PrivateKey::from_der(&der.into())
+        .expect("private key")
+        .to_public_key();
+    let org_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
+    #[expect(deprecated)]
+    let shared = UnsignedSharedKey::encapsulate_key_unsigned(&org_key, &public).expect("wraps");
+    let mut new = data.clone();
+    let org = data.organizations[0].id;
+    new.org_keys.insert(org, shared.clone());
+    let client = unlock_client(&new, demo::PASSWORD).await.expect("opens");
+    let mut items = vec![];
+    for c in data.ciphers.iter().filter(|c| c.organization_id.is_some()) {
+        let mut v = old
+            .vault()
+            .ciphers()
+            .decrypt(c.clone())
+            .await
+            .expect("item");
+        v.key = None;
+        let sealed = client.vault().ciphers().encrypt(v).await.expect("item");
+        items.push(serde_json::to_value(sealed.cipher).expect("json"));
+    }
+    assert!(!items.is_empty());
+    let collection: EncString = "Household".encrypt_with_key(&org_key).expect("name");
+    Rotated {
+        client,
+        key: serde_json::to_value(shared).expect("json"),
+        items,
+        collection: collection.to_string(),
+    }
+}
+
+impl Rotated {
+    fn put(&self, w: &mut World) {
+        w.sync["profile"]["organizations"][0]["key"] = self.key.clone();
+        w.sync["collections"][0]["name"] = json!(self.collection);
+        for i in &self.items {
+            *w.item(i["id"].as_str().expect("id")) = i.clone();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_item_is_saved_with_the_organisations_new_key() {
+    let (data, client) = demo::create().await.expect("sample data");
+    let (s, e, _) = signed_in_with("rotated", &data).await;
+    let id = id_of(&e, "Home Wi-Fi").await;
+    let mut held = form_of(&e, &id).await;
+    held["at"] = e.status()["epoch"].clone();
+    let rotated = rotate_organisation(&data, &client).await;
+    s.change(|w| rotated.put(w));
+    assert_eq!(sync(&e).await.expect("syncs")["phase"], "locked");
+    // What was open before cannot be written with the old key.
+    let late = json!({ "form": held, "at": held["at"] });
+    assert_eq!(e.go("save", late).await, Err(Error::Superseded));
+    assert_eq!(s.writes(), 0);
+
+    let st = e.go("unlock", password()).await.expect("unlocks");
     assert_eq!(
-        (&st["phase"], &st["disabled"], &st["ended"], &st["removed"]),
-        (&json!("locked"), &json!(true), &json!(false), &json!(false))
+        (&st["unreadable"], &st["unreadablePlaces"]),
+        (&json!(0), &json!(0))
     );
-    assert_eq!(
-        e.go("unlock", password.clone()).await,
-        Err(Error::AccountDisabled)
-    );
-    assert_eq!(std::fs::read(cache::path(&d)).expect("stays"), copy);
-    s.set(|w| w.instead.clear());
-    let st = e.go("unlock", password).await.expect("on again");
-    assert_eq!(st["disabled"], false);
+    let mut form = form_of(&e, &id).await;
+    form["login"]["password"] = json!("after the change");
+    e.go("save", json!({ "form": form })).await.expect("saves");
+    let places = e.go("sections", Value::Null).await.expect("sections");
+    let sent = s.world.lock().expect("world").item(&id).clone();
+    let sent = data::parse_cipher(sent).expect("an item");
+    let read = async |c: &Client| c.vault().ciphers().decrypt(sent.clone()).await;
+    let read_new = read(&rotated.client).await.expect("opens with the new key");
+    let password = read_new.login.and_then(|l| l.password);
+    assert_eq!(password.as_deref(), Some("after the change"));
+    assert!(read(&client).await.is_err(), "the old key opens it");
+    assert_eq!(places["collections"][0]["name"], "Household");
+    s.change(|_| ());
+    assert_eq!(sync(&e).await.expect("syncs")["phase"], "unlocked");
+    assert_eq!(secret(&e, &id).await, "after the change");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -665,38 +1149,6 @@ async fn only_the_servers_own_revision_decides_what_is_new() {
         assert_eq!(sync(&e).await, Err(Error::NotAVault), "{odd}");
         assert_eq!(e.status()["phase"], "unlocked");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_account_that_no_longer_exists_locks_and_stays_locked() {
-    let (s, e, d) = signed_in("removed").await;
-    s.set(|w| w.revision = json!(-62_135_596_800_000_i64));
-    assert_eq!(sync(&e).await, Err(Error::AccountRemoved));
-    let st = e.status();
-    assert_eq!(
-        (&st["phase"], &st["removed"]),
-        (&json!("locked"), &json!(true))
-    );
-    let password = json!({ "password": demo::PASSWORD });
-    assert_eq!(
-        e.go("unlock", password.clone()).await,
-        Err(Error::AccountRemoved)
-    );
-    // What happens to the copy is not this answer's decision.
-    assert!(cache::path(&d).exists());
-    // The server may say otherwise later, but an outage says nothing.
-    s.set(|w| w.instead = vec![("/revision-date", 503, Value::Null)]);
-    assert_eq!(e.go("unlock", password.clone()).await, Err(Error::Offline));
-    s.set(|w| {
-        w.instead.clear();
-        w.revision = json!(1000);
-    });
-    assert_eq!(
-        e.go("unlock", password).await.expect("opens")["removed"],
-        false
-    );
-    e.go("sign_out", Value::Null).await.expect("signs out");
-    assert!(!cache::path(&d).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

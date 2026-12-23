@@ -33,7 +33,7 @@ async fn rows_and_details_carry_no_secret() {
             "{}{}{}",
             item::summary(v),
             item::detail(v, true),
-            item::search_text(v)
+            item::search_text(v, true)
         );
         for field in ["password", "number", "code", "passportNumber", "field:1"] {
             if let Ok(secret) = item::secret(v, field) {
@@ -64,6 +64,18 @@ async fn a_protected_item_shows_only_its_list_row_before_the_password() {
         row[name] = value;
     }
     assert_eq!(item::detail(v, false), row);
+    // Nor can it be found by anything the row does not show.
+    let mut hidden = v.clone();
+    hidden.notes = Some("written down".into());
+    for (granted, text) in [
+        (false, "project board\nrobin"),
+        (
+            true,
+            "project board\nrobin\nhttps://board.example.org\nwritten down",
+        ),
+    ] {
+        assert_eq!(item::search_text(&hidden, granted), text);
+    }
     assert_eq!(
         item::detail(v, true)["uris"],
         json!(["https://board.example.org"])

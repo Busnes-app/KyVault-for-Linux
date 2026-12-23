@@ -76,6 +76,36 @@ async fn sections_and_search() {
 }
 
 #[tokio::test]
+async fn a_protected_item_is_not_found_by_what_it_hides() {
+    let e = demo_engine("hidden").await;
+    let found = async |q: &str| {
+        let rows = e.go("list", json!({ "query": q })).await.expect("lists");
+        rows.as_array().map_or(0, Vec::len)
+    };
+    let id = id_of(&e, "Project board").await;
+    for hidden in ["board.example", "https board"] {
+        assert_eq!(found(hidden).await, 0, "{hidden}");
+    }
+    assert_eq!(
+        (found("project robin").await, found("shop.ex").await),
+        (1, 1)
+    );
+    // Opening its page shows no more than the row, and finds no more.
+    e.go("item", json!({ "id": id })).await.expect("item");
+    assert_eq!(found("board.example").await, 0);
+    let password = json!({ "id": id, "password": demo::PASSWORD });
+    let verify = async || e.go("verify", password.clone()).await.expect("checks");
+    verify().await;
+    assert_eq!(found("board.example").await, 1);
+    e.go("close_item", Value::Null).await.expect("closes");
+    assert_eq!(found("board.example").await, 0);
+    verify().await;
+    e.go("lock", Value::Null).await.expect("locks");
+    e.go("unlock", password.clone()).await.expect("unlocks");
+    assert_eq!(found("board.example").await, 0);
+}
+
+#[tokio::test]
 async fn detail_never_contains_secrets() {
     let e = demo_engine("detail").await;
     for (name, secrets) in [

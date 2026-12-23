@@ -10,7 +10,7 @@ use bitwarden_crypto::{
 };
 mod common;
 
-use common::Go;
+use common::{Go, answers};
 use kyvault_core::{engine::Engine, error::Error};
 use serde_json::{Value, json};
 
@@ -127,25 +127,59 @@ fn login(a: &Account) -> Value {
 }
 
 async fn token(a: &Account) -> String {
-    let r: Value = client()
+    let (status, r) = password_login(a).await;
+    assert_eq!(status, 200, "{r}");
+    r["access_token"].as_str().expect("token").to_owned()
+}
+
+/// Asks for tokens. The status and the body, as they are.
+async fn identity(form: &[(&str, &str)]) -> (u16, Value) {
+    let r = client()
         .post(format!("{}/identity/connect/token", server()))
-        .form(&[
-            ("grant_type", "password"),
-            ("client_id", "web"),
-            ("scope", "api offline_access"),
-            ("username", &a.email),
-            ("password", &a.hash),
-            ("device_identifier", &uuid::Uuid::new_v4().to_string()),
-            ("device_name", "helper"),
-            ("device_type", "9"),
-        ])
+        .header("Accept", "application/json")
+        .form(form)
         .send()
         .await
-        .expect("answers")
-        .json()
+        .expect("answers");
+    (r.status().as_u16(), r.json().await.expect("json"))
+}
+
+async fn password_login(a: &Account) -> (u16, Value) {
+    identity(&[
+        ("grant_type", "password"),
+        ("client_id", "web"),
+        ("scope", "api offline_access"),
+        ("username", &a.email),
+        ("password", &a.hash),
+        ("device_identifier", &uuid::Uuid::new_v4().to_string()),
+        ("device_name", "helper"),
+        ("device_type", "9"),
+    ])
+    .await
+}
+
+/// What the person who runs the server does to an account.
+async fn admin(email: &str, action: &str) {
+    let secret = std::env::var("KY_TEST_ADMIN").expect("run through scripts/test-server.sh");
+    let r = client()
+        .post(format!("{}/admin", server()))
+        .form(&[("token", secret)])
+        .send()
         .await
-        .expect("json");
-    r["access_token"].as_str().expect("token").to_owned()
+        .expect("answers");
+    let cookie = r.headers()["set-cookie"].to_str().expect("text");
+    let cookie = cookie.split(';').next().expect("cookie").to_owned();
+    let call = |method, path: String| {
+        let r = client().request(method, format!("{}/admin/users/{path}", server()));
+        r.header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .send()
+    };
+    let user = call(reqwest::Method::GET, format!("by-mail/{email}"));
+    let user: Value = user.await.expect("answers").json().await.expect("json");
+    let id = user["id"].as_str().expect("id");
+    let done = call(reqwest::Method::POST, format!("{id}/{action}"));
+    assert_eq!(done.await.expect("answers").status(), 200, "{action}");
 }
 
 /// Run by the script without its test authority in the system's list: the same server must be refused.
@@ -348,6 +382,93 @@ async fn sign_in_write_sync_offline_and_resume() {
     four.go("sign_out", Value::Null).await.expect("signs out");
     assert!(!dir.join("vault.cache").exists());
     let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+}
+
+/// What this server really says when an account is switched off, removed or signed out everywhere: the
+/// same in every case, until somebody signs in with the password.
+#[tokio::test]
+async fn a_session_ends_without_a_reason_and_the_copy_waits_for_the_server() {
+    for action in ["disable", "delete", "deauth", "new stamp"] {
+        let a = register(pbkdf2()).await;
+        let (one, dir) = engine();
+        one.go("sign_in", login(&a)).await.expect("signs in");
+        let note = json!({ "form": { "type": "note", "name": "Kept", "notes": "hello" } });
+        one.go("save", note).await.expect("saves");
+        let active = one.take_session().expect("changed").expect("session");
+        one.go("persist", json!({ "on": true }))
+            .await
+            .expect("keeps");
+        let (_, raw) = password_login(&a).await;
+        let raw = |name: &str| raw[name].as_str().expect("token").to_owned();
+        let (access, refresh) = (raw("access_token"), raw("refresh_token"));
+
+        if action == "new stamp" {
+            let body = json!({ "masterPasswordHash": a.hash });
+            let path = "api/accounts/security-stamp";
+            let (s, b) = post(Some(&access), reqwest::Method::POST, path, body).await;
+            assert_eq!(s, 200, "{b}");
+        } else {
+            admin(&a.email, action).await;
+        }
+        for path in ["api/accounts/revision-date", "api/sync"] {
+            let got = post(Some(&access), reqwest::Method::GET, path, Value::Null).await;
+            assert_eq!(got, (401, answers::unauthorized()), "{action}: {path}");
+        }
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", "desktop"),
+            ("refresh_token", refresh.as_str()),
+        ];
+        assert_eq!(identity(&form).await, (400, answers::ended()), "{action}");
+        let says = match action {
+            "disable" => Some((answers::SWITCHED_OFF, Error::AccountDisabled)),
+            "delete" => Some((answers::WRONG_LOGIN, Error::WrongPassword)),
+            _ => None,
+        };
+        if let Some((text, _)) = &says {
+            let got = password_login(&a).await;
+            assert_eq!(got, (400, answers::no_login(text)), "{action}");
+        }
+
+        let force = json!({ "force": true });
+        let password = json!({ "password": PASSWORD });
+        assert_eq!(one.go("sync", force).await, Err(Error::SessionEnded));
+        let ended = one.take_session().expect("changed").expect("session");
+        let copy = dir.join("vault.cache");
+        // The app started again: with what the keyring has now, and with what it had before.
+        for (session, knows) in [(&ended, true), (&active, false)] {
+            let two = Engine::new(dir.clone());
+            let st = two.go("restore", session.clone()).await.expect("restores");
+            assert_eq!(
+                (&st["ended"], &st["unconfirmed"]),
+                (&json!(knows), &json!(true)),
+                "{action}"
+            );
+            assert_eq!(
+                two.go("unlock", password.clone()).await,
+                Err(Error::SessionEnded),
+                "{action}"
+            );
+            assert_eq!(two.status()["phase"], "locked");
+            assert!(copy.exists());
+        }
+        if let Some((_, error)) = says {
+            assert_eq!(one.go("sign_in", login(&a)).await, Err(error), "{action}");
+            assert_eq!(one.status()["ended"], true);
+            assert!(copy.exists());
+        }
+        if action == "disable" {
+            admin(&a.email, "enable").await;
+        }
+        if action != "delete" {
+            one.go("sign_in", login(&a)).await.expect("signs in again");
+            let rows = one.go("list", json!({})).await.expect("lists");
+            assert_eq!(rows[0]["name"], "Kept", "{action}");
+        }
+        one.go("sign_out", Value::Null).await.expect("signs out");
+        assert!(!copy.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[tokio::test]

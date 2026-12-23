@@ -15,6 +15,9 @@ mkdir -p "$cache"
 data="$(mktemp -d -p "$cache" server.XXXXXX)"
 if [[ -n "$(find "$cache" "$data" -maxdepth 0 -perm /022)" ]]; then rm -rf "$data"; echo "$cache is writable by others" >&2; exit 1; fi
 trap 'rm -rf "$data"' EXIT
+# For the tests that switch an account off or remove it. Only this server knows it, and it ends with it.
+KY_TEST_ADMIN="$(openssl rand -hex 24)"
+export KY_TEST_ADMIN
 port="${KY_TEST_PORT:-$((20000 + RANDOM % 20000))}"
 if [[ "$brand" == krotri ]]; then
   export KY_TEST_SERVER="https://localhost:$port"
@@ -36,7 +39,8 @@ fi
   exec env DATA_FOLDER="$data" ROCKET_ADDRESS=127.0.0.1 ROCKET_PORT="$port" DOMAIN="$KY_TEST_SERVER" ${tls:+ROCKET_TLS="$tls"} \
     WEB_VAULT_ENABLED=false SIGNUPS_ALLOWED=true I_REALLY_WANT_VOLATILE_STORAGE=true \
     PUSH_ENABLED=false PUSH_RELAY_URL= APNS_RELAY_URL= ICON_SERVICE=none DISABLE_ICON_DOWNLOAD=true \
-    LOGIN_RATELIMIT_MAX_BURST=1000 LOGIN_RATELIMIT_SECONDS=1 "$bin"
+    LOGIN_RATELIMIT_MAX_BURST=1000 LOGIN_RATELIMIT_SECONDS=1 \
+    ADMIN_TOKEN="$KY_TEST_ADMIN" ADMIN_RATELIMIT_MAX_BURST=1000 ADMIN_RATELIMIT_SECONDS=1 "$bin"
 ) >"$data/server.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -rf "$data"' EXIT
