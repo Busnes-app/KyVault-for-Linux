@@ -27,11 +27,12 @@ class LiveTest : public QObject
     // The stored session is refused by the server. The vault locks, the copy stays and asks for a sign-in.
     static void endedSession(const UiRig& r)
     {
-        const QString file = u"data/vault.cache"_s;
+        const QString file = u"data/vault.cache"_s, permission = u"data/vault.offline"_s;
         for (const QString& then : {u"sign in"_s, u"leave"_s, u"no keyring"_s}) {
             UiRig e;
             QDir(e.dir.path()).mkpath(u"data"_s);
-            QVERIFY(QFile::copy(r.dir.filePath(file), e.dir.filePath(file)));
+            for (const QString& f : {file, permission})
+                QVERIFY(QFile::copy(r.dir.filePath(f), e.dir.filePath(f)));
             QJsonObject session = QJsonDocument::fromJson(r.store.value).object();
             session.insert(u"refresh_token"_s, u"refused"_s);
             e.store.value = QJsonDocument(session).toJson();
@@ -40,15 +41,27 @@ class LiveTest : public QObject
             e.size(360, 720);
             e.vault.start();
             QTRY_VERIFY(e.find(u"unlock"_s));
-            QVERIFY(!e.vault.ended());
+            QVERIFY(!e.vault.ended() && !e.vault.unconfirmed());
             e.store.available = then != u"no keyring"_s;
             QVERIFY(e.type(u"unlockPassword"_s, u"correct horse battery staple"_s));
             QVERIFY(e.click(e.find(u"unlock"_s))); // opens offline, then asks the server
             QTRY_VERIFY_WITH_TIMEOUT(e.find(u"ended"_s), 30000);
             QCOMPARE(e.vault.phase(), u"locked"_s);
             QVERIFY(QFile::exists(e.dir.filePath(file)));
-            if (!e.store.available)
+            if (!e.store.available) {
+                // The keyring took nothing, so its entry still says "active". The disk knows better.
+                QVERIFY(!QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
+                e.store.available = true;
+                VaultController again(e.dir.filePath(u"data"_s), &e.store, &e.settings);
+                again.start();
+                QTRY_COMPARE(again.phase(), u"locked"_s);
+                QVERIFY(again.unconfirmed() && !again.ended());
+                again.run(u"unlock"_s, {{u"password"_s, u"correct horse battery staple"_s}});
+                QTRY_VERIFY_WITH_TIMEOUT(again.ended(), 30000);
+                QCOMPARE(again.phase(), u"locked"_s);
+                QVERIFY(QFile::exists(e.dir.filePath(file)));
                 continue;
+            }
             QVERIFY(QJsonDocument::fromJson(e.store.value).object().value(u"ended"_s).toBool());
             QVERIFY(!e.find(u"unlock"_s) && !e.find(u"tryDemo"_s) && !e.find(u"signInBack"_s));
             look(e, u"ended-360x720-light"_s);
@@ -73,6 +86,58 @@ class LiveTest : public QObject
                 QVERIFY(e.find(u"tryDemo"_s));
             }
         }
+    }
+    // The copy without the permission to open it offline: said on the lock screen, and the server decides.
+    static void unconfirmedCopy(const UiRig& r)
+    {
+        const QString file = u"data/vault.cache"_s;
+        UiRig u;
+        QDir(u.dir.path()).mkpath(u"data"_s);
+        QVERIFY(QFile::copy(r.dir.filePath(file), u.dir.filePath(file)));
+        u.store.value = r.store.value;
+        u.vault.start();
+        QTRY_VERIFY(u.find(u"unlock"_s));
+        QVERIFY(u.vault.unconfirmed());
+        for (const auto& [w, h, scheme] : {std::tuple{360, 720, u"light"_s}, {720, 360, u"dark"_s}, {1280, 800, u"light"_s}}) {
+            u.theme.setScheme(scheme);
+            u.size(w, h);
+            QVERIFY(u.find(u"unconfirmed"_s));
+            look(u, u"unconfirmed-%1x%2-%3"_s.arg(w).arg(h).arg(scheme));
+        }
+        QVERIFY(u.type(u"unlockPassword"_s, u"correct horse battery staple"_s));
+        QVERIFY(u.click(u.find(u"unlock"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(u.vault.phase(), u"unlocked"_s, 30000);
+        QVERIFY(!u.vault.unconfirmed());
+        QTRY_VERIFY(QFile::exists(u.dir.filePath(u"data/vault.offline"_s)));
+    }
+    // A slow keyring that ends the newest request first must not bring the first account back.
+    static void slowKeyring()
+    {
+        UiRig r;
+        const auto signIn = [&r](const QString& email) {
+            r.vault.run(u"sign_in"_s, {{u"server"_s, qEnvironmentVariable("KY_TEST_SERVER")}, {u"email"_s, email}, {u"password"_s, u"correct horse battery staple"_s}});
+            QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 30000);
+        };
+        r.vault.start();
+        QTRY_COMPARE(r.vault.phase(), u"signed_out"_s);
+        r.store.hold = true;
+        signIn(u"ui@example.com"_s);
+        QTRY_VERIFY(!r.store.held.empty());
+        r.vault.run(u"sign_out"_s, {});
+        QCOMPARE(r.vault.phase(), u"signed_out"_s);
+        signIn(u"second@example.com"_s);
+        QTest::qWait(300);
+        QVERIFY(!QFile::exists(r.dir.filePath(u"data/vault.cache"_s))); // nothing before the keyring has the key
+        r.store.finishNewestFirst();
+        r.store.hold = false;
+        QTRY_VERIFY(QFile::exists(r.dir.filePath(u"data/vault.offline"_s)));
+        r.store.finishNewestFirst();
+        QVERIFY(r.store.value.contains("second@example.com") && !r.store.value.contains("ui@example.com"));
+        QVERIFY(!r.vault.memoryOnly());
+        VaultController again(r.dir.filePath(u"data"_s), &r.store, &r.settings);
+        again.start();
+        QTRY_COMPARE(again.phase(), u"locked"_s);
+        QCOMPARE(again.email(), u"second@example.com"_s);
     }
 private Q_SLOTS:
     void signInWriteSyncAndReopen()
@@ -147,6 +212,12 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(again.phase(), u"unlocked"_s, 30000);
         QCOMPARE(again.items()->count(), 1);
         endedSession(r);
+        if (QTest::currentTestFailed())
+            return;
+        unconfirmedCopy(r);
+        if (QTest::currentTestFailed())
+            return;
+        slowKeyring();
         if (QTest::currentTestFailed())
             return;
         again.run(u"sign_out"_s, {});

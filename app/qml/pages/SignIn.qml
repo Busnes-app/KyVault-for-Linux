@@ -75,7 +75,7 @@ FormFlick {
     }
 
     BrandHeader { subtitle: root.selfHosted ? i18n("Sign in to your own vault server") : i18n("Your passwords, only yours to read") }
-    Banner { objectName: "ended"; text: root.ended ? i18n("The server ended this session. Sign in again to open your vault. The encrypted offline copy stays on this device until you sign out.") : ""; kind: "warning" }
+    Banner { objectName: "ended"; text: root.ended ? i18n("The server ended this session. It does not say why: it may have expired, the master password may have changed, or the account may be switched off or removed. Sign in again to open your vault. The encrypted offline copy stays on this device until you sign out.") : ""; kind: "warning" }
     Banner { objectName: "remains"; text: Vault.remains ? i18n("The encrypted offline copy of the last account could not be deleted. Delete this folder yourself: %1", Vault.remains) : ""; kind: "error" }
 
     // Hosted build: no approved sign-in for Linux yet, and it says so.

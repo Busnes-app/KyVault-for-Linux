@@ -73,17 +73,17 @@ pub unsafe extern "C" fn kv_call(
     })
 }
 
-/// The session for the keyring if it changed: `{"session":{…}}`, `{"session":null}` to delete the
-/// stored one, or NULL when nothing changed.
+/// The session for the keyring if it changed: `{"session":{…},"account":1}`, `{"session":null,…}` to
+/// delete the stored one, or NULL when nothing changed.
 ///
 /// # Safety
 /// `core` must come from `kv_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kv_take_session(core: *const KvCore) -> *mut c_char {
     let core = unsafe { &*core };
-    let taken = catch_unwind(AssertUnwindSafe(|| core.engine.take_session()));
+    let taken = catch_unwind(AssertUnwindSafe(|| core.engine.take_session_of()));
     match taken {
-        Ok(Some(s)) => out(&json!({ "session": s })),
+        Ok(Some((account, s))) => out(&json!({ "session": s, "account": account })),
         _ => ptr::null_mut(),
     }
 }

@@ -41,7 +41,7 @@ use crate::{
     error::{Error, Result},
     item,
     keys::unlock_client,
-    net::{self, Http, Session, TwoFactor},
+    net::{self, Http, Refused, Session, TwoFactor},
 };
 
 const REVISION: &str = "accounts/revision-date";
@@ -60,15 +60,6 @@ struct Open {
     granted: HashSet<String>,
 }
 
-/// Why the server does not serve an account any more.
-#[derive(Clone, Copy, PartialEq)]
-enum Refused {
-    /// It no longer exists.
-    Removed,
-    /// Somebody switched it off.
-    Disabled,
-}
-
 #[derive(Default)]
 struct State {
     /// Moves with every lock and sign-out: an answer from before must not open anything.
@@ -85,8 +76,11 @@ struct State {
     cache_version: u64,
     /// The server ended the session. The copy stays, and nothing opens before a new sign-in.
     ended: bool,
-    /// Set by `account_refused`. Nothing opens until the server says otherwise.
+    /// Set by `account_refused`, and kept with the session.
     refused: Option<Refused>,
+    /// Nothing opens until the server confirmed the account and a new sync was compared with the copy:
+    /// it refused the account, or the copy came without the permission to open it offline.
+    unconfirmed: bool,
     /// Set by the host only after the keyring accepted the session.
     persist: bool,
 }
@@ -301,7 +295,7 @@ impl Engine {
         match method {
             "status" => Ok(self.status()),
             "restore" => Box::pin(self.restore(p)).await,
-            "persist" => self.persist(p.get("on").and_then(Value::as_bool).unwrap_or(false)),
+            "persist" => self.persist(&p),
             "start_demo" => Box::pin(self.start_demo(&p)).await,
             "sign_in" => Box::pin(self.sign_in(&p)).await,
             "check_server" => {
@@ -383,10 +377,12 @@ impl Engine {
             "ended": st.ended,
             "removed": st.refused == Some(Refused::Removed),
             "disabled": st.refused == Some(Refused::Disabled),
+            "unconfirmed": st.unconfirmed,
             "copyRemains": self.copy_remains.load(Ordering::Relaxed),
             "settling": self.keys_in_use() > 0 && st.open.is_none(),
             "stored": st.persist,
             "epoch": st.epoch,
+            "account": st.account,
         })
     }
 
@@ -394,9 +390,14 @@ impl Engine {
     /// `Some(None)` means: delete the stored one. Never waits: while a request holds the session
     /// this reports "no change", and the call made after that request picks the change up.
     pub fn take_session(&self) -> Option<Option<Value>> {
-        let (account, version, ended) = {
+        self.take_session_of().map(|(_, session)| session)
+    }
+
+    /// The same with the number of the account it belongs to, which `persist` wants back.
+    pub fn take_session_of(&self) -> Option<(u64, Option<Value>)> {
+        let (account, version, ended, refused) = {
             let st = self.state();
-            (st.account, st.cache_version, st.ended)
+            (st.account, st.cache_version, st.ended, st.refused)
         };
         let now = self
             .session
@@ -407,6 +408,7 @@ impl Engine {
             .map(|(_, s)| Session {
                 cache_version: version,
                 ended,
+                refused,
                 refresh_token: if ended {
                     String::new()
                 } else {
@@ -423,13 +425,14 @@ impl Engine {
             return None;
         }
         *last = now.clone();
-        Some(now.and_then(|n| serde_json::to_value(n).ok()))
+        Some((account, now.and_then(|n| serde_json::to_value(n).ok())))
     }
 
     /// Continues a stored session. Without a readable cache the user signs in again.
     async fn restore(&self, p: Value) -> Result<Value> {
         let session: Session = serde_json::from_value(p.clone())?;
         net::parse_server(&session.server)?;
+        let allowed = cache::offline_allowed(&self.dir);
         let (data, version) = cache::load(
             &self.dir,
             &session.cache_key,
@@ -449,6 +452,8 @@ impl Engine {
             st.cache_key = Some(session.cache_key.clone());
             st.cache_version = version;
             st.ended = session.ended;
+            st.refused = session.refused;
+            st.unconfirmed = !allowed || session.refused.is_some();
             st.data = Some(data);
             st.persist = true;
             st.account
@@ -461,8 +466,17 @@ impl Engine {
         Ok(self.status())
     }
 
-    fn persist(&self, on: bool) -> Result<Value> {
-        let was = std::mem::replace(&mut self.state().persist, on);
+    /// `on` comes after the keyring took a session, and says of which account it was: the next one's
+    /// key may not be there yet.
+    fn persist(&self, p: &Value) -> Result<Value> {
+        let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
+        let was = {
+            let mut st = self.state();
+            if on && p.get("account").and_then(Value::as_u64) != Some(st.account) {
+                return Err(Error::Superseded);
+            }
+            std::mem::replace(&mut st.persist, on)
+        };
         if !on {
             // Reported in `status`, where it stays until a later attempt works.
             let _ = self.remove_cache();
@@ -490,7 +504,8 @@ impl Engine {
         let (account, key, server, version, data) = {
             let st = self.state();
             match (&st.cache_key, &st.data) {
-                (Some(k), Some(d)) if st.persist && !st.demo => (
+                // What comes in for an ended session is fetched again by the next sign-in.
+                (Some(k), Some(d)) if st.persist && !st.demo && !st.ended => (
                     st.account,
                     k.clone(),
                     st.server.clone(),
@@ -506,11 +521,40 @@ impl Engine {
             version,
         };
         cache::save(&self.dir, &key, label, &data)?;
-        let mut st = self.state();
-        if st.account == account {
-            st.cache_version = version;
+        let open = {
+            let mut st = self.state();
+            if st.account == account {
+                st.cache_version = version;
+            }
+            st.account == account && !st.ended && !st.unconfirmed
+        };
+        // `close_offline` waits for `disk`, so a refusal that comes now takes it back again.
+        if open {
+            // Without it the next start asks the server first.
+            let _ = cache::allow_offline(&self.dir);
         }
         Ok(())
+    }
+
+    /// Locks, takes back the permission to open the copy offline, and only then makes `mark` visible.
+    /// So the disk says no before the host hears of it and turns to the keyring, which may fail.
+    fn close_offline(&self, account: u64, mark: impl FnOnce(&mut State)) {
+        {
+            let mut st = self.state();
+            if st.account != account {
+                return;
+            }
+            self.close(&mut st);
+        }
+        let _disk = self.disk();
+        // When this fails the keyring is the second way to remember it. A disk that cannot be written
+        // does not give the permission at the next start either.
+        let _ = cache::forbid_offline(&self.dir);
+        let mut st = self.state();
+        if st.account == account {
+            self.close(&mut st);
+            mark(&mut st);
+        }
     }
 
     async fn start_demo(&self, p: &Value) -> Result<Value> {
@@ -632,7 +676,7 @@ impl Engine {
     }
 
     async fn unlock(&self, p: &Value) -> Result<Value> {
-        let (epoch, account, refused, mut data, _hold) = {
+        let (epoch, account, unconfirmed, mut data, _hold) = {
             let st = self.state();
             let data = st.data.clone().ok_or(Error::NotFound)?;
             let epoch = st.in_time(p)?;
@@ -641,11 +685,21 @@ impl Engine {
             if st.ended {
                 return Err(Error::SessionEnded);
             }
-            (epoch, st.account, st.refused, data, self.hold(&st))
+            (epoch, st.account, st.unconfirmed, data, self.hold(&st))
         };
-        if refused.is_some() {
-            self.until_locked(epoch, Box::pin(self.revision(account)))
-                .await?;
+        if unconfirmed {
+            // A new stamp ends the session here, and new keys are in place before anything is opened.
+            let asked = self
+                .until_locked(epoch, Box::pin(self.sync_now(account, true)))
+                .await;
+            let st = self.state();
+            if st.account == account && st.ended {
+                return Err(Error::SessionEnded);
+            }
+            if st.epoch != epoch || st.unconfirmed {
+                return Err(asked.err().unwrap_or(Error::Superseded));
+            }
+            data = st.data.clone().ok_or(Error::Superseded)?;
         }
         loop {
             let client = unlock_client(&data, s(p, "password")).await?;
@@ -668,22 +722,18 @@ impl Engine {
     /// The server ended the session of this account. Locks and keeps the offline copy, which is not
     /// opened again before a new sign-in. An ended session never erases (owner decision).
     fn end_session(&self, account: u64) {
-        let mut st = self.state();
-        if st.account == account {
-            self.close(&mut st);
-            st.ended = true;
-        }
+        self.close_offline(account, |st| st.ended = true);
     }
 
-    /// The server says that this account is gone or switched off. Locks and says so; the copy stays
-    /// until the user signs out. This is the one place where a confirmed answer, together with a
-    /// second route that says the same, may later erase it (owner decision). Nothing does so yet.
+    /// The server says in so many words that this account is gone or switched off. Locks and says so;
+    /// the copy stays until the user signs out, and opens only after `sync_now` was served again. This is
+    /// the one place where a confirmed answer, together with a second route that says the same, may later
+    /// erase it (owner decision). Nothing does so yet.
     fn account_refused(&self, account: u64, why: Refused) {
-        let mut st = self.state();
-        if st.account == account {
-            self.close(&mut st);
+        self.close_offline(account, |st| {
             st.refused = Some(why);
-        }
+            st.unconfirmed = true;
+        });
     }
 
     /// The user leaves: forgets the account at once and deletes its copy. Never waits for the network:
@@ -756,13 +806,6 @@ impl Engine {
         if revision == Err(Error::AccountRemoved) {
             self.account_refused(account, Refused::Removed);
         }
-        let mut st = self.state();
-        if st.account != account {
-            return Err(Error::Superseded);
-        }
-        if revision.is_ok() {
-            st.refused = None;
-        }
         revision
     }
 
@@ -777,15 +820,25 @@ impl Engine {
         if demo {
             return Ok(self.status());
         }
+        self.sync_now(account, force).await?;
+        Ok(self.status())
+    }
+
+    /// Fetches the vault and puts it in the place of the copy, if it continues the same session. This
+    /// alone lifts `unconfirmed`. Without `force` an unchanged revision is enough for a confirmed copy.
+    async fn sync_now(&self, account: u64, force: bool) -> Result<()> {
         let _turn = self.changes.lock().await;
         let revision = self.revision(account).await?;
-        let known = self.state().data.as_ref().map(|d| d.revision);
-        if !force && known == Some(revision) {
-            return Ok(self.status());
+        let current = {
+            let st = self.state();
+            !st.unconfirmed && st.data.as_ref().is_some_and(|d| d.revision == revision)
+        };
+        if !force && current {
+            return Ok(());
         }
         let raw = self.api(account, Method::GET, SYNC, None).await?;
         let data = data::parse_sync(raw, revision)?;
-        let (found, epoch, keys) = {
+        let (found, closed, epoch, keys) = {
             let mut st = self.state();
             let old = st
                 .data
@@ -796,14 +849,18 @@ impl Engine {
                 return Err(Error::Superseded);
             }
             let found = Found::compare(old, &data);
-            if let Found::OtherKeys = found {
+            // A locked vault has none open. An unlock that is running goes on with the new ones.
+            let closed = matches!(found, Found::OtherKeys) && st.open.is_some();
+            if closed {
                 self.close(&mut st);
             }
             // In place at once: an unlock that is running sees that it opened an older one.
             if !matches!(found, Found::OtherSession) {
                 st.data = Some(data.clone());
+                st.refused = None;
+                st.unconfirmed = false;
             }
-            (found, st.epoch, self.keys(&st))
+            (found, closed, st.epoch, self.keys(&st))
         };
         if let Found::OtherSession = found {
             drop(keys);
@@ -826,11 +883,11 @@ impl Engine {
                 st.open = Some(new);
             }
         }
-        if let Found::OtherKeys = found {
+        // Only then: the caller may be an unlock with a `Hold` of its own.
+        if closed {
             self.idle().await;
         }
-        self.write_cache()?;
-        Ok(self.status())
+        self.write_cache()
     }
 
     fn list(&self, p: &Value) -> Result<Value> {
@@ -856,7 +913,8 @@ impl Engine {
             })
             .filter(|v| {
                 query.is_empty() || {
-                    let t = item::search_text(v);
+                    let granted = v.id.is_some_and(|i| o.granted.contains(&i.to_string()));
+                    let t = item::search_text(v, granted);
                     query.split_whitespace().all(|w| t.contains(w))
                 }
             })

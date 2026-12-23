@@ -23,6 +23,7 @@ VaultController::VaultController(const QString& dataDir, SecretStore* store, QSe
     : QObject(parent)
     , m_core(dataDir)
     , m_store(store)
+    , m_keyring(store)
     , m_settings(settings)
     , m_clipboard(QGuiApplication::clipboard())
     , m_dataDir(dataDir)
@@ -90,8 +91,9 @@ void VaultController::start()
             return;
         }
         m_core.call("restore", QJsonDocument::fromJson(value).object(), [this](const CoreClient::Reply& r) {
-            if (!r.ok() && r.error != QLatin1String("superseded")) {
-                m_store->remove([](SecretStore::Result) {});
+            // "unavailable" is about the disk, not about the copy: the next start may read it.
+            if (!r.ok() && r.error != QLatin1String("superseded") && r.error != QLatin1String("unavailable")) {
+                m_keyring.remove();
                 dropCopy();
             }
             finishStart();
@@ -130,6 +132,7 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
         {QStringLiteral("wrong_two_factor"), ki18n("That code was not accepted. Try the next one.")},
         {QStringLiteral("two_factor_required"), ki18n("Enter your verification code.")},
         {QStringLiteral("session_ended"), ki18n("The server ended this session. Sign in again.")},
+        {QStringLiteral("unavailable"), ki18n("The offline copy cannot be reached. Try again.")},
         {QStringLiteral("locked"), ki18n("The vault is locked.")},
         {QStringLiteral("not_found"), ki18n("That is no longer in the vault.")},
         {QStringLiteral("read_only"), ki18n("You can use this item but not see or change it.")},
@@ -195,8 +198,6 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
     const bool signIn = method == QLatin1String("sign_in");
     m_core.call(method.toLatin1(), p, [this, callback, signIn, p, visit = m_visit](const CoreClient::Reply& r) {
         if (signIn && r.ok()) {
-            if (ended())
-                ++m_account; // the one before never signed out
             m_settings->setValue(kServerKey, p.value(QLatin1String("server")).toString());
             m_settings->setValue(kEmailKey, p.value(QLatin1String("email")).toString().trimmed());
             m_offline = false;
@@ -223,7 +224,7 @@ void VaultController::reply(const QJSValue& callback, const QVariantMap& map)
 void VaultController::signOut(const QJSValue& callback)
 {
     const CoreClient::Reply r = m_core.callSync("sign_out", {{QStringLiteral("wait"), false}});
-    m_store->remove([](SecretStore::Result) {});
+    m_keyring.remove();
     m_settings->remove(kEmailKey);
     refresh();
     Q_EMIT settingsChanged();
@@ -236,32 +237,28 @@ void VaultController::forget(bool signedOut)
     m_filter.clear();
     m_syncing = false;
     m_clipboard.clearAll();
-    if (signedOut) {
-        ++m_account;
+    if (signedOut)
         m_offline = false;
-    }
 }
 
 void VaultController::storeSession()
 {
-    const std::optional<QJsonObject> session = m_core.takeSession();
+    const std::optional<CoreClient::Session> session = m_core.takeSession();
     if (!session)
         return;
-    if (session->isEmpty()) {
-        m_store->remove([](SecretStore::Result) {});
+    if (session->value.isEmpty()) {
+        m_keyring.remove();
         return;
     }
     if (m_memoryOnly)
         return;
-    m_store->write(QJsonDocument(*session).toJson(QJsonDocument::Compact), [this, account = m_account](SecretStore::Result result) {
-        if (account != m_account)
-            return; // about an account that has left since
+    m_keyring.write(QJsonDocument(session->value).toJson(QJsonDocument::Compact), [this, account = session->account](SecretStore::Result result) {
         m_memoryOnly = result != SecretStore::Result::Ok;
         if (m_memoryOnly) {
             refresh(); // no first copy without its key in the keyring; one from before stays
             return;
         }
-        m_core.call("persist", {{QStringLiteral("on"), true}}, [this](const CoreClient::Reply&) {
+        m_core.call("persist", {{QStringLiteral("on"), true}, {QStringLiteral("account"), account}}, [this](const CoreClient::Reply&) {
             storeSession(); // the first copy has a version now, and the keyring has to know it
             refresh();
         });

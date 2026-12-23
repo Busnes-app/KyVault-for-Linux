@@ -2,6 +2,7 @@
 #include "ClipboardGuard.h"
 #include "CoreClient.h"
 #include "ItemModel.h"
+#include "KeyringQueue.h"
 #include "LockWatcher.h"
 #include "SecretStore.h"
 
@@ -25,6 +26,7 @@ class VaultController : public QObject
     Q_PROPERTY(bool removed READ removed NOTIFY statusChanged) // the server says that the account no longer exists
     Q_PROPERTY(bool disabled READ disabled NOTIFY statusChanged) // the server says that the account is switched off
     Q_PROPERTY(bool ended READ ended NOTIFY statusChanged) // locked, and only a new sign-in opens it
+    Q_PROPERTY(bool unconfirmed READ unconfirmed NOTIFY statusChanged) // locked, and the server is asked before the copy opens
     Q_PROPERTY(bool settling READ settling NOTIFY statusChanged) // locked, but work with keys has not ended yet
     Q_PROPERTY(QString remains READ remains NOTIFY statusChanged) // the folder with a copy that could not be deleted
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
@@ -49,6 +51,7 @@ public:
     bool removed() const { return m_status.value(QLatin1String("removed")).toBool(); }
     bool disabled() const { return m_status.value(QLatin1String("disabled")).toBool(); }
     bool ended() const { return m_status.value(QLatin1String("ended")).toBool(); }
+    bool unconfirmed() const { return m_status.value(QLatin1String("unconfirmed")).toBool(); }
     bool settling() const { return m_status.value(QLatin1String("settling")).toBool(); }
     QString remains() const { return m_status.value(QLatin1String("copyRemains")).toBool() ? m_dataDir : QString(); }
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
@@ -101,7 +104,8 @@ private:
     void dropCopy();
 
     CoreClient m_core;
-    SecretStore* m_store;
+    SecretStore* m_store; // only read here; every change goes through m_keyring
+    KeyringQueue m_keyring;
     QSettings* m_settings;
     ClipboardGuard m_clipboard;
     LockWatcher m_lock;
@@ -113,7 +117,6 @@ private:
     QString m_dataDir;
     QString m_deviceId;
     int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown
-    int m_account = 0; // moves when the account ends
     bool m_starting = true;
     bool m_memoryOnly = false;
     bool m_offline = false;
