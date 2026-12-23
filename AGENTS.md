@@ -29,17 +29,30 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
 - **Loopback.** The `loopback-test` feature allows `http://` to this computer for tests only. It cannot be combined
   with Krotri (`lib.rs`, `CMakeLists.txt`, `check.sh`).
 - **No autofill** and no control for it: owner decision, see `docs/PARITY.md`.
-- **Offline copy.** `cache.rs` seals server, account and a version into it; the keyring holds the same three. Another
-  server or account, or an older version, is refused. A failed deletion is reported (`copyRemains`). A new layout raises
-  `FORMAT`; an old file then means signing in again. Every step on the disk goes through the `Folder` descriptor: no
-  link, no foreign or open folder, and no path is used twice. `Error::Unavailable` is about the disk, so it deletes nothing.
+- **One process per data folder.** `Engine::open` takes the lock on `vault.lock` through the folder's descriptor before
+  anything there is read, and keeps it until it is dropped. No engine without it: `kv_new` gives the reason (`in_use`,
+  `folder`) and the app shows `pages/Blocked.qml` without touching copy, keyring or bus name. The lock tests itself with a
+  second try, because some file systems say yes to everybody. Never delete `vault.lock`. D-Bus only finds the window.
+- **The way to the data folder** (`folder.rs`) is walked once from `/`, one descriptor per step, each checked after it was
+  opened. Group write counts as safe only for the user's own group when the system's files prove that nobody else is
+  in it (`only_mine`); in a sandbox they prove nothing. Otherwise the app refuses and names the folder and the command.
+- **Offline copy.** `cache.rs` seals server, account, key ID and a version into it; the keyring holds the same. Another
+  server or account, or a lower version, is refused. A failed deletion is reported (`copyRemains`), a failed write as well
+  (`copyFailed`); it never fails the unlock or the save it belongs to. A new layout raises `FORMAT`; an old file then
+  means signing in again. Every step on the disk goes through the `Store`'s descriptor. `Error::Unavailable` is about the
+  disk, so it deletes nothing.
+- **Two keys for a moment.** After a new sign-in `Session::old` carries the last session with its key until the new copy is
+  on the disk. The first line of the copy names its key by an ID, and `restore` takes the session with that ID. The order is
+  keyring with both, then the copy, then the keyring with one. `a_kill_during_a_new_sign_in…` stops the app in between.
 - **Permission to open offline.** `vault.offline` beside the copy says that the password alone may open it. Only
   `write_cache` gives it, after the server answered. `Engine::close_offline` takes it back, down to the disk, before the
   host hears of a refusal and turns to the keyring. Missing, damaged or not writable means `unconfirmed`: `unlock` then
   runs `sync_now`, which compares stamp and keys before anything is decrypted. Keep it a permission, never a ban: a
   crash or a failed write must end in asking the server.
 - **Keyring writes** go through `KeyringQueue`, one at a time and only the newest. `persist` names the account it is for.
-  An entry the keyring did not delete is reported (`keyringRemains`), and the next start tries again.
+  An entry the keyring did not delete is reported (`keyringRemains`), and the next start tries again. A request without an
+  answer counts as failed after 30 seconds and the next one goes on; one that is made after all is overwritten by the
+  newest. The entry's name has the data folder in it, so two folders never share one.
 - **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings
   go through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing
   lists refuse the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is
@@ -59,6 +72,14 @@ Native Qt 6 / QML password vault for Linux desktops and phones: **Krotri Vault**
 - **Edits.** A form or page carries `item::base`, the version it shows. `save`, `trash`, `restore_item`, `delete` and
   `set_favorite` are refused as a `conflict` when the item is not that version any more. The editor then shows both. One
   change at a time (`Engine::turn`), so a save never overtakes a sync.
+- **A change without an answer** is `unsure`, never "not done": `net.rs` gives it for a lost answer, 408 and 5xx. The engine
+  then syncs and looks for the change by the encrypted name it sent (`Engine::look`). Until a sync worked nothing else is
+  sent. A form for something new carries `draft`; sent again, it changes what arrived the first time (`State::drafts`).
+- **Shared items: two requests.** No server saves an item and its collections in one. `move_item` keeps what was saved,
+  looks at what became of the second request, and every error from there on says that the item was saved.
+- **Server versions.** `net::PROTOCOL_VERSION` goes with every sign-in and refresh; the server refuses without it, and V2
+  accounts need 2026.10.2. Raise it only after checking what a server changes for it. `invalid_client_version` and
+  `version_header_missing` are `app_too_old`. The user agent has the app's own name; no server decides by it.
 - **Protected items** (master password reprompt): before `verify`, `item::detail` returns only what the list shows, and
   `item::search_text` finds them only by that.
 - **Secrets.** The keyring is the only store; no keyring means memory only, and the app says so. List rows and
