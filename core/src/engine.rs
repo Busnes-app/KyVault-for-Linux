@@ -1,25 +1,37 @@
 //! The account state machine: signed out, locked, unlocked. Every command takes and returns JSON.
 //!
-//! Slow work (key derivation, network) never holds the state lock, so locking is immediate. Each
+//! Slow work (key derivation, network) never holds the state lock, so the vault closes at once. Each
 //! lock or sign-out bumps `epoch`; work started before it cannot put decrypted data back. A command
 //! may wait for a worker first, so the host sends the epoch it was given in, as `at`.
+//!
+//! Work that has a password, keys or decrypted items in its hands carries a `Hold`. A lock says that
+//! the keys are gone only when no such work is left. None of it waits for the network, except where
+//! a lock ends that wait.
 
 #![allow(deprecated)] // FoldersClient encrypt/decrypt: the replacements need the SDK state database.
 
 use std::{
     collections::HashSet,
+    future::Future,
     path::PathBuf,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use bitwarden_collections::collection::CollectionView;
 use bitwarden_core::{Client, key_management::MasterPasswordAuthenticationData};
 use bitwarden_crypto::MasterKey;
-use bitwarden_generators::{GeneratorClientsExt, PassphraseGeneratorRequest, PasswordGeneratorRequest};
+use bitwarden_generators::{
+    GeneratorClientsExt, PassphraseGeneratorRequest, PasswordGeneratorRequest,
+};
 use bitwarden_vault::{Cipher, CipherView, EncryptionContext, FolderView, VaultClientExt};
 use chrono::Utc;
 use reqwest::Method;
+use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
@@ -32,6 +44,9 @@ use crate::{
     net::{self, Http, Session, TwoFactor},
 };
 
+const REVISION: &str = "accounts/revision-date";
+const SYNC: &str = "sync?excludeDomains=true";
+
 struct Open {
     client: Client,
     views: Vec<CipherView>,
@@ -39,6 +54,8 @@ struct Open {
     collections: Vec<CollectionView>,
     /// Items whose decryption failed; shown as a count.
     failed: usize,
+    /// The same for folders and collections.
+    failed_places: usize,
     /// Items the user re-entered the master password for. Cleared when the page closes.
     granted: HashSet<String>,
 }
@@ -55,6 +72,10 @@ struct State {
     /// Copy of the session's non-secret parts for the UI, plus the cache key.
     server: String,
     cache_key: Option<String>,
+    /// Of the offline copy written last. The keyring learns it with the session.
+    cache_version: u64,
+    /// The server said that the account no longer exists. Nothing opens until it says otherwise.
+    removed: bool,
     /// Set by the host only after the keyring accepted the session.
     persist: bool,
 }
@@ -62,12 +83,35 @@ struct State {
 impl State {
     /// The epoch to work in. Refuses a command that was given before the last lock or sign-out but
     /// had to wait for a worker: an unlock must not follow the lock, nor a save the next account.
+    /// A command that does not say when it was given is refused as well.
     fn in_time(&self, p: &Value) -> Result<u64> {
         match p.get("at").and_then(Value::as_u64) {
-            Some(at) if at != self.epoch => Err(Error::Superseded),
-            _ => Ok(self.epoch),
+            Some(at) if at == self.epoch => Ok(at),
+            _ => Err(Error::Superseded),
         }
     }
+
+    /// The open vault, for a command given while it was open.
+    fn opened(&self, p: &Value) -> Result<&Open> {
+        self.in_time(p)?;
+        self.open.as_ref().ok_or(Error::Locked)
+    }
+}
+
+/// Somebody is working with a password, keys or decrypted items. Taken under the state lock, right
+/// after the epoch was checked, so no lock can miss it.
+struct Hold<'a>(&'a watch::Sender<usize>);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+/// The open vault's keys, for work outside the state lock. The fields drop in this order.
+struct Keys<'a> {
+    client: Client,
+    _hold: Hold<'a>,
 }
 
 /// When a command started. Its result counts only while this still holds.
@@ -82,6 +126,15 @@ pub struct Engine {
     state: Mutex<State>,
     /// The session and the account number it was made for; any other number means it is dead.
     session: tokio::sync::Mutex<Option<(u64, Session)>>,
+    /// One change to the vault's content at a time, from the check to the stored answer: a save never
+    /// overlaps with a sync that knows better.
+    changes: tokio::sync::Mutex<()>,
+    /// Follows `State::epoch` for work that waits for the network.
+    epoch: watch::Sender<u64>,
+    /// How many `Hold`s there are.
+    holds: watch::Sender<usize>,
+    /// An offline copy could not be deleted.
+    copy_remains: AtomicBool,
     /// Held while the offline copy is written or removed, so a late write cannot bring it back.
     disk: Mutex<()>,
     /// Last session handed to the host for the keyring.
@@ -90,19 +143,35 @@ pub struct Engine {
     http: Result<Http>,
 }
 
-async fn decrypt(client: Client, data: &VaultData) -> Open {
-    let ciphers = client.vault().ciphers();
-    let mut views = Vec::with_capacity(data.ciphers.len());
-    let mut failed = 0;
-    for c in &data.ciphers {
-        match ciphers.decrypt(c.clone()).await {
-            Ok(v) => views.push(v),
-            Err(_) => failed += 1,
+/// The same content, for SDK types that cannot be compared directly.
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What a sync found, next to the copy from before.
+enum Found {
+    /// The stamp moves when every session was ended, for example after a new master password. Like the
+    /// web client, ask for a whole sign-in then.
+    OtherSession,
+    /// Other keys than the ones that are open: the password must open the new ones.
+    OtherKeys,
+    SameKeys,
+}
+
+impl Found {
+    fn compare(old: &VaultData, new: &VaultData) -> Self {
+        if old.security_stamp != new.security_stamp {
+            return Self::OtherSession;
+        }
+        let same_keys = same(&old.unlock, &new.unlock)
+            && same(&old.account_keys, &new.account_keys)
+            && same(&old.org_keys, &new.org_keys);
+        if same_keys {
+            Self::SameKeys
+        } else {
+            Self::OtherKeys
         }
     }
-    let folders = data.folders.iter().filter_map(|f| client.vault().folders().decrypt(f.clone()).ok()).collect();
-    let collections = client.vault().collections().decrypt_list_with_failures(data.collections.clone()).successes;
-    Open { client, views, folders, collections, failed, granted: HashSet::new() }
 }
 
 fn s<'a>(p: &'a Value, name: &str) -> &'a str {
@@ -115,6 +184,10 @@ impl Engine {
             dir,
             state: Mutex::default(),
             session: tokio::sync::Mutex::new(None),
+            changes: tokio::sync::Mutex::new(()),
+            epoch: watch::Sender::new(0),
+            holds: watch::Sender::new(0),
+            copy_remains: AtomicBool::new(false),
             disk: Mutex::new(()),
             exported: Mutex::new(None),
             http: Http::new(),
@@ -123,7 +196,88 @@ impl Engine {
 
     fn state(&self) -> MutexGuard<'_, State> {
         // A panic while holding the lock leaves plain data behind, never a half-made key.
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Call it with the state lock held.
+    fn hold(&self, _: &State) -> Hold<'_> {
+        self.holds.send_modify(|n| *n += 1);
+        Hold(&self.holds)
+    }
+
+    /// How much work still has a password, keys or decrypted items in its hands.
+    pub fn keys_in_use(&self) -> usize {
+        *self.holds.borrow()
+    }
+
+    /// Returns when nobody has keys any more. Never call it with a `Hold` of your own.
+    async fn idle(&self) {
+        let _ = self.holds.subscribe().wait_for(|n| *n == 0).await;
+    }
+
+    /// Ends every key in `st` and all work begun with them. The caller drops the lock and waits for
+    /// `idle` before it says so.
+    fn close(&self, st: &mut State) {
+        st.epoch += 1;
+        st.open = None;
+        self.epoch.send_replace(st.epoch);
+    }
+
+    /// Runs work that waits, for the network or its turn, while it has secrets in its hands. A lock
+    /// ends the wait and drops the work with everything in it.
+    async fn until_locked<T>(
+        &self,
+        epoch: u64,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let mut moved = self.epoch.subscribe();
+        tokio::select! {
+            biased;
+            _ = moved.wait_for(|e| *e != epoch) => Err(Error::Superseded),
+            done = work => done,
+        }
+    }
+
+    /// Waits for the turn to change the vault. A lock ends the wait.
+    async fn turn(&self, epoch: u64) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.until_locked(epoch, async { Ok(self.changes.lock().await) })
+            .await
+    }
+
+    /// Opens the items. Stops when the vault was locked since; the caller has a `Hold`.
+    async fn decrypt(&self, epoch: u64, client: Client, data: &VaultData) -> Result<Open> {
+        let ciphers = client.vault().ciphers();
+        let mut views = Vec::with_capacity(data.ciphers.len());
+        for c in &data.ciphers {
+            if *self.epoch.borrow() != epoch {
+                return Err(Error::Superseded);
+            }
+            views.extend(ciphers.decrypt(c.clone()).await.ok());
+        }
+        let folders: Vec<_> = data
+            .folders
+            .iter()
+            .filter_map(|f| client.vault().folders().decrypt(f.clone()).ok())
+            // The SDK gives a name it cannot open as an empty one.
+            .filter(|f| !f.name.is_empty())
+            .collect();
+        let collections = client
+            .vault()
+            .collections()
+            .decrypt_list_with_failures(data.collections.clone())
+            .successes;
+        Ok(Open {
+            failed: data.ciphers.len() - views.len(),
+            failed_places: data.folders.len() - folders.len() + data.collections.len()
+                - collections.len(),
+            client,
+            views,
+            folders,
+            collections,
+            granted: HashSet::new(),
+        })
     }
 
     fn http(&self) -> Result<&Http> {
@@ -139,18 +293,45 @@ impl Engine {
             "persist" => self.persist(p.get("on").and_then(Value::as_bool).unwrap_or(false)),
             "start_demo" => Box::pin(self.start_demo(&p)).await,
             "sign_in" => Box::pin(self.sign_in(&p)).await,
-            "check_server" => Ok(json!({ "server": net::parse_server(s(&p, "server"))?.to_string() })),
+            "check_server" => {
+                Ok(json!({ "server": net::parse_server(s(&p, "server"))?.to_string() }))
+            }
             "send_email_code" => Box::pin(self.send_email_code(&p)).await,
             "unlock" => Box::pin(self.unlock(&p)).await,
-            "lock" => Ok(self.lock()),
-            "sign_out" => Ok(self.sign_out()),
+            "lock" => {
+                self.close(&mut self.state());
+                // `"wait": false` answers at once; `settling` then says whether keys are still in use.
+                if p.get("wait") != Some(&json!(false)) {
+                    self.idle().await;
+                }
+                Ok(self.status())
+            }
+            "settle" => {
+                self.idle().await;
+                Ok(self.status())
+            }
+            "sign_out" => {
+                self.end_account(None);
+                if p.get("wait") != Some(&json!(false)) {
+                    self.idle().await;
+                }
+                Ok(self.status())
+            }
             "sync" => Box::pin(self.sync(&p)).await,
             "list" => self.list(&p),
-            "sections" => self.sections(),
-            "item" => self.with_item(&p, |o, v| Ok(item::detail(v, o.granted.contains(s(&p, "id"))))),
-            "secret" => self.with_granted(&p, |v| Ok(json!({ "value": item::secret(v, s(&p, "field"))? }))),
+            "sections" => self.sections(&p),
+            "item" => self.with_item(&p, |o, v| {
+                Ok(item::detail(v, o.granted.contains(s(&p, "id"))))
+            }),
+            "secret" => self.with_granted(&p, |v| {
+                Ok(json!({ "value": item::secret(v, s(&p, "field"))? }))
+            }),
             "edit_form" => self.with_granted(&p, |v| {
-                if v.edit && v.view_password && v.deleted_date.is_none() { Ok(item::form(v)) } else { Err(Error::ReadOnly) }
+                if v.edit && v.view_password && v.deleted_date.is_none() {
+                    Ok(item::form(v))
+                } else {
+                    Err(Error::ReadOnly)
+                }
             }),
             "totp" => self.with_granted(&p, totp),
             "verify" => self.verify(&p).await,
@@ -160,7 +341,7 @@ impl Engine {
                 }
                 Ok(Value::Null)
             }
-            "save" => Box::pin(self.save(&p)).await,
+            "save" => Box::pin(self.save(p)).await,
             "set_favorite" => Box::pin(self.set_favorite(&p)).await,
             "trash" => Box::pin(self.remove(&p, "trash")).await,
             "restore_item" => Box::pin(self.remove(&p, "restore")).await,
@@ -187,6 +368,10 @@ impl Engine {
             "server": st.server,
             "syncedAt": st.data.as_ref().map(|d| d.synced_at),
             "unreadable": st.data.as_ref().map_or(0, |d| d.unreadable) + st.open.as_ref().map_or(0, |o| o.failed),
+            "unreadablePlaces": st.data.as_ref().map_or(0, |d| d.unreadable_places) + st.open.as_ref().map_or(0, |o| o.failed_places),
+            "removed": st.removed,
+            "copyRemains": self.copy_remains.load(Ordering::Relaxed),
+            "settling": self.keys_in_use() > 0 && st.open.is_none(),
             "stored": st.persist,
             "epoch": st.epoch,
         })
@@ -196,15 +381,26 @@ impl Engine {
     /// `Some(None)` means: delete the stored one. Never waits: while a request holds the session
     /// this reports "no change", and the call made after that request picks the change up.
     pub fn take_session(&self) -> Option<Option<Value>> {
-        let account = self.state().account;
-        let now = self.session.try_lock().ok()?.clone().filter(|(a, _)| *a == account).map(|(_, s)| s);
-        let mut last = self.exported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let same = match (&now, &*last) {
-            (Some(a), Some(b)) => a.refresh_token == b.refresh_token && a.cache_key == b.cache_key && a.two_factor_remember == b.two_factor_remember,
-            (None, None) => true,
-            _ => false,
+        let (account, version) = {
+            let st = self.state();
+            (st.account, st.cache_version)
         };
-        if same {
+        let now = self
+            .session
+            .try_lock()
+            .ok()?
+            .clone()
+            .filter(|(a, _)| *a == account)
+            .map(|(_, s)| Session {
+                cache_version: version,
+                access_token: None,
+                ..s
+            });
+        let mut last = self
+            .exported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now == *last {
             return None;
         }
         *last = now.clone();
@@ -215,7 +411,15 @@ impl Engine {
     async fn restore(&self, p: Value) -> Result<Value> {
         let session: Session = serde_json::from_value(p.clone())?;
         net::parse_server(&session.server)?;
-        let data = cache::load(&self.dir, &session.cache_key)?;
+        let (data, version) = cache::load(
+            &self.dir,
+            &session.cache_key,
+            cache::Label {
+                server: &session.server,
+                user_id: &session.user_id,
+                version: session.cache_version,
+            },
+        )?;
         let account = {
             let mut st = self.state();
             st.in_time(&p)?;
@@ -224,46 +428,78 @@ impl Engine {
             }
             st.server = session.server.clone();
             st.cache_key = Some(session.cache_key.clone());
+            st.cache_version = version;
             st.data = Some(data);
             st.persist = true;
             st.account
         };
-        *self.exported.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
+        *self
+            .exported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
         *self.session.lock().await = Some((account, session));
         Ok(self.status())
     }
 
     fn persist(&self, on: bool) -> Result<Value> {
-        self.state().persist = on;
-        if on { self.write_cache()? } else { self.remove_cache() }
+        let was = std::mem::replace(&mut self.state().persist, on);
+        if !on {
+            // Reported in `status`, where it stays until a later attempt works.
+            let _ = self.remove_cache();
+        } else if !was {
+            self.write_cache()?;
+        }
         Ok(self.status())
     }
 
     fn disk(&self) -> MutexGuard<'_, ()> {
-        self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.disk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn remove_cache(&self) {
+    fn remove_cache(&self) -> Result<()> {
         let _disk = self.disk();
-        cache::remove(&self.dir);
+        let done = cache::remove(&self.dir);
+        self.copy_remains.store(done.is_err(), Ordering::Relaxed);
+        done
     }
 
     fn write_cache(&self) -> Result<()> {
         let _disk = self.disk();
-        let (key, data) = {
+        let (account, key, server, version, data) = {
             let st = self.state();
             match (&st.cache_key, &st.data) {
-                (Some(k), Some(d)) if st.persist && !st.demo => (k.clone(), d.clone()),
+                (Some(k), Some(d)) if st.persist && !st.demo => (
+                    st.account,
+                    k.clone(),
+                    st.server.clone(),
+                    st.cache_version + 1,
+                    d.clone(),
+                ),
                 _ => return Ok(()),
             }
         };
-        cache::save(&self.dir, &key, &data)
+        let label = cache::Label {
+            server: &server,
+            user_id: &data.user_id,
+            version,
+        };
+        cache::save(&self.dir, &key, label, &data)?;
+        let mut st = self.state();
+        if st.account == account {
+            st.cache_version = version;
+        }
+        Ok(())
     }
 
     async fn start_demo(&self, p: &Value) -> Result<Value> {
-        let epoch = self.state().in_time(p)?;
+        let (epoch, _hold) = {
+            let st = self.state();
+            (st.in_time(p)?, self.hold(&st))
+        };
         let (data, client) = demo::create().await?;
-        let open = decrypt(client, &data).await;
+        let open = self.decrypt(epoch, client, &data).await?;
         let mut st = self.state();
         if st.epoch != epoch || (st.data.is_some() && !st.demo) {
             return Err(Error::Superseded);
@@ -276,13 +512,19 @@ impl Engine {
     }
 
     async fn sign_in(&self, p: &Value) -> Result<Value> {
-        let epoch = {
+        let (epoch, _hold) = {
             let st = self.state();
             if st.data.is_some() {
                 return Err(Error::Superseded);
             }
-            st.in_time(p)?
+            (st.in_time(p)?, self.hold(&st))
         };
+        self.until_locked(epoch, Box::pin(self.sign_in_at(epoch, p)))
+            .await?;
+        Ok(self.status())
+    }
+
+    async fn sign_in_at(&self, epoch: u64, p: &Value) -> Result<()> {
         let server = net::parse_server(s(p, "server"))?.to_string();
         let email = s(p, "email").trim().to_lowercase();
         let password = s(p, "password");
@@ -290,7 +532,9 @@ impl Engine {
             return Err(Error::Invalid("credentials"));
         }
         let http = self.http()?;
-        let device = Some(s(p, "deviceId")).filter(|d| !d.is_empty()).map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+        let device = Some(s(p, "deviceId"))
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
         let kdf = http.prelogin(&server, &email).await?;
         let hash = MasterPasswordAuthenticationData::derive(password, &kdf, &email)
             .map_err(|_| Error::NotAVault)?
@@ -302,11 +546,20 @@ impl Engine {
             token: code.replace(' ', ""),
             remember: false,
         });
-        let mut session = http.password_login(&server, &email, &hash, &device, two_factor.as_ref()).await?;
-        let raw = http.api(&mut session, Method::GET, "sync?excludeDomains=true", None).await?;
-        let data = data::parse_sync(raw)?;
+        let mut session = http
+            .password_login(&server, &email, &hash, &device, two_factor.as_ref())
+            .await?;
+        let revision = http.api(&mut session, Method::GET, REVISION, None).await?;
+        let revision = data::parse_revision(&revision)?;
+        let raw = http.api(&mut session, Method::GET, SYNC, None).await?;
+        let data = data::parse_sync(raw, revision)?;
+        // Two answers about the same password must agree. The first decided what was sent.
+        if data.unlock.kdf != kdf {
+            return Err(Error::Kdf);
+        }
+        session.user_id = data.user_id.clone();
         let client = unlock_client(&data, password).await?;
-        let open = decrypt(client, &data).await;
+        let open = self.decrypt(epoch, client, &data).await?;
         {
             let mut slot = self.session.lock().await;
             let mut st = self.state();
@@ -321,10 +574,19 @@ impl Engine {
             st.persist = false;
             *slot = Some((st.account, session));
         }
-        Ok(self.status())
+        Ok(())
     }
 
     async fn send_email_code(&self, p: &Value) -> Result<Value> {
+        let (epoch, _hold) = {
+            let st = self.state();
+            (st.in_time(p)?, self.hold(&st))
+        };
+        self.until_locked(epoch, Box::pin(self.send_email_code_at(p)))
+            .await
+    }
+
+    async fn send_email_code_at(&self, p: &Value) -> Result<Value> {
         let server = net::parse_server(s(p, "server"))?.to_string();
         let email = s(p, "email").trim().to_lowercase();
         let http = self.http()?;
@@ -333,53 +595,56 @@ impl Engine {
             .map_err(|_| Error::NotAVault)?
             .master_password_authentication_hash
             .to_string();
-        http.send_email_code(&server, &email, &hash, s(p, "deviceId")).await?;
+        http.send_email_code(&server, &email, &hash, s(p, "deviceId"))
+            .await?;
         Ok(Value::Null)
     }
 
     async fn unlock(&self, p: &Value) -> Result<Value> {
-        let (epoch, data) = {
+        let (epoch, account, removed, mut data, _hold) = {
             let st = self.state();
-            (st.in_time(p)?, st.data.clone().ok_or(Error::NotFound)?)
+            let data = st.data.clone().ok_or(Error::NotFound)?;
+            (st.in_time(p)?, st.account, st.removed, data, self.hold(&st))
         };
-        let client = unlock_client(&data, s(p, "password")).await?;
-        let open = decrypt(client, &data).await;
-        let mut st = self.state();
-        if st.epoch != epoch {
-            return Err(Error::Superseded);
+        if removed {
+            self.until_locked(epoch, Box::pin(self.revision(account)))
+                .await?;
         }
-        st.open = Some(open);
-        drop(st);
+        loop {
+            let client = unlock_client(&data, s(p, "password")).await?;
+            let open = self.decrypt(epoch, client, &data).await?;
+            let mut st = self.state();
+            if st.epoch != epoch {
+                return Err(Error::Superseded);
+            }
+            let now = st.data.as_ref().ok_or(Error::Superseded)?;
+            if same(now, &data) {
+                st.open = Some(open);
+                break;
+            }
+            // A sync brought a newer vault meanwhile, perhaps with other keys: open that one.
+            data = now.clone();
+        }
         Ok(self.status())
     }
 
-    /// Drops every key and decrypted item. Never waits for the network.
-    pub fn lock(&self) -> Value {
-        {
-            let mut st = self.state();
-            st.epoch += 1;
-            st.open = None;
-        }
-        self.status()
-    }
-
-    /// Forgets the account at once. Never waits for the network: a request still running finds the
-    /// account number changed and drops its answer and the session it used.
-    fn sign_out(&self) -> Value {
-        self.end_account(None);
-        self.status()
-    }
-
-    /// With a number, ends that account only.
+    /// Forgets the account at once; with a number, that account only. Never waits for the network: a
+    /// request still running finds the account number changed and drops its answer and its session.
     fn end_account(&self, only: Option<u64>) {
         {
             let mut st = self.state();
             if only.is_some_and(|a| a != st.account) {
                 return;
             }
-            *st = State { epoch: st.epoch + 1, account: st.account + 1, ..State::default() };
+            self.close(&mut st);
+            *st = State {
+                epoch: st.epoch,
+                account: st.account + 1,
+                ..State::default()
+            };
         }
-        self.remove_cache();
+        // The account is gone from here either way; `status` says when its file is not.
+        let _ = self.remove_cache();
         if let Ok(mut slot) = self.session.try_lock() {
             let account = self.state().account;
             slot.take_if(|(a, _)| *a != account);
@@ -388,13 +653,22 @@ impl Engine {
 
     /// Runs an authenticated call for the account the command started in, never for a later one.
     /// A refused session signs out and removes the local copy.
-    async fn api(&self, account: u64, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+    async fn api(
+        &self,
+        account: u64,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let result = {
             let mut slot = self.session.lock().await;
             if self.state().account != account {
                 return Err(Error::Superseded);
             }
-            let (_, session) = slot.as_mut().filter(|(a, _)| *a == account).ok_or(Error::SessionEnded)?;
+            let (_, session) = slot
+                .as_mut()
+                .filter(|(a, _)| *a == account)
+                .ok_or(Error::SessionEnded)?;
             let result = Box::pin(self.http()?.api(session, method, path, body)).await;
             if self.state().account != account {
                 *slot = None;
@@ -404,66 +678,94 @@ impl Engine {
         };
         if result == Err(Error::SessionEnded) {
             self.end_account(Some(account));
+            self.idle().await;
         }
         result
     }
 
+    /// The server's time of the account's last change. Anything but a time or an outage is final: for
+    /// an account that no longer exists, the vault locks and stays locked. Its offline copy stays
+    /// until the user signs out.
+    async fn revision(&self, account: u64) -> Result<i64> {
+        let answer = self.api(account, Method::GET, REVISION, None).await?;
+        let revision = data::parse_revision(&answer);
+        let mut st = self.state();
+        if st.account != account {
+            return Err(Error::Superseded);
+        }
+        st.removed = match revision {
+            Ok(_) => false,
+            Err(Error::AccountRemoved) => true,
+            Err(_) => st.removed,
+        };
+        if revision == Err(Error::AccountRemoved) {
+            self.close(&mut st);
+        }
+        revision
+    }
+
     async fn sync(&self, p: &Value) -> Result<Value> {
         let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let (account, demo, synced_at) = {
+        let (account, demo) = {
             let st = self.state();
             st.in_time(p)?;
-            (st.account, st.demo, st.data.as_ref().ok_or(Error::NotFound)?.synced_at)
+            st.data.as_ref().ok_or(Error::NotFound)?;
+            (st.account, st.demo)
         };
         if demo {
             return Ok(self.status());
         }
-        if !force {
-            let rev = self.api(account, Method::GET, "accounts/revision-date", None).await?;
-            if rev.as_i64().is_some_and(|r| r <= synced_at.timestamp_millis()) {
-                return Ok(self.status());
-            }
+        let _turn = self.changes.lock().await;
+        let revision = self.revision(account).await?;
+        let known = self.state().data.as_ref().map(|d| d.revision);
+        if !force && known == Some(revision) {
+            return Ok(self.status());
         }
-        // Items saved while this request runs must not be overwritten by its older answer.
-        let before = self.state().data.as_ref().map(|d| d.synced_at);
-        let raw = self.api(account, Method::GET, "sync?excludeDomains=true", None).await?;
-        let data = data::parse_sync(raw)?;
-        let (epoch, client) = {
+        let raw = self.api(account, Method::GET, SYNC, None).await?;
+        let data = data::parse_sync(raw, revision)?;
+        let (found, epoch, keys) = {
             let mut st = self.state();
-            let old = st.data.as_ref().filter(|_| st.account == account).ok_or(Error::Superseded)?;
-            if old.user_id != data.user_id || Some(old.synced_at) != before {
+            let old = st
+                .data
+                .as_ref()
+                .filter(|_| st.account == account)
+                .ok_or(Error::Superseded)?;
+            if old.user_id != data.user_id {
                 return Err(Error::Superseded);
             }
-            // A changed password or key set means the open keys no longer match the account.
-            let same_keys = old.unlock == data.unlock && old.org_keys.len() == data.org_keys.len()
-                && data.org_keys.keys().all(|k| old.org_keys.contains_key(k));
-            let client = st.open.as_ref().map(|o| o.client.clone());
-            if client.is_some() && !same_keys {
-                st.epoch += 1;
-                st.open = None;
-                st.data = Some(data);
-                drop(st);
-                self.write_cache()?;
-                return Ok(self.status());
+            let found = Found::compare(old, &data);
+            if let Found::OtherKeys = found {
+                self.close(&mut st);
             }
-            (st.epoch, client)
+            // In place at once: an unlock that is running sees that it opened an older one.
+            if !matches!(found, Found::OtherSession) {
+                st.data = Some(data.clone());
+            }
+            (found, st.epoch, self.keys(&st))
         };
-        let open = match client {
-            Some(c) => Some(decrypt(c, &data).await),
-            None => None,
-        };
-        {
+        if let Found::OtherSession = found {
+            drop(keys);
+            self.end_account(Some(account));
+            self.idle().await;
+            return Err(Error::SessionEnded);
+        }
+        if let Some(k) = keys {
+            // A lock ends this; the next unlock opens what is in place now.
+            let open = self.decrypt(epoch, k.client.clone(), &data).await.ok();
             let mut st = self.state();
-            if st.account != account || st.data.as_ref().map(|d| d.synced_at) != before {
+            if st.account != account {
                 return Err(Error::Superseded);
             }
-            st.data = Some(data);
             if st.epoch == epoch
-                && let (Some(mut new), Some(old)) = (open, st.open.take())
+                && let Some(mut new) = open
+                && let Some(old) = st.open.take()
             {
                 new.granted = old.granted;
                 st.open = Some(new);
             }
+        }
+        if let Found::OtherKeys = found {
+            self.idle().await;
         }
         self.write_cache()?;
         Ok(self.status())
@@ -471,7 +773,7 @@ impl Engine {
 
     fn list(&self, p: &Value) -> Result<Value> {
         let st = self.state();
-        let o = st.open.as_ref().ok_or(Error::Locked)?;
+        let o = st.opened(p)?;
         let query = s(p, "query").trim().to_lowercase();
         let (section, id) = (s(p, "section"), s(p, "id"));
         let mut rows: Vec<(String, Value)> = o
@@ -490,9 +792,11 @@ impl Engine {
                     _ => live,
                 }
             })
-            .filter(|v| query.is_empty() || {
-                let t = item::search_text(v);
-                query.split_whitespace().all(|w| t.contains(w))
+            .filter(|v| {
+                query.is_empty() || {
+                    let t = item::search_text(v);
+                    query.split_whitespace().all(|w| t.contains(w))
+                }
             })
             .map(|v| (v.name.to_lowercase(), item::summary(v)))
             .collect();
@@ -500,11 +804,20 @@ impl Engine {
         Ok(Value::Array(rows.into_iter().map(|r| r.1).collect()))
     }
 
-    fn sections(&self) -> Result<Value> {
+    fn sections(&self, p: &Value) -> Result<Value> {
         let st = self.state();
-        let o = st.open.as_ref().ok_or(Error::Locked)?;
+        let o = st.opened(p)?;
         let d = st.data.as_ref().ok_or(Error::Locked)?;
-        let mut folders: Vec<_> = o.folders.iter().map(|f| (f.name.to_lowercase(), json!({ "id": f.id.map(|i| i.to_string()), "name": f.name }))).collect();
+        let mut folders: Vec<_> = o
+            .folders
+            .iter()
+            .map(|f| {
+                (
+                    f.name.to_lowercase(),
+                    json!({ "id": f.id.map(|i| i.to_string()), "name": f.name }),
+                )
+            })
+            .collect();
         folders.sort_by(|a, b| a.0.cmp(&b.0));
         let mut collections: Vec<_> = o
             .collections
@@ -525,18 +838,28 @@ impl Engine {
         }))
     }
 
-    fn with_item<T>(&self, p: &Value, f: impl FnOnce(&Open, &CipherView) -> Result<T>) -> Result<T> {
+    fn with_item<T>(
+        &self,
+        p: &Value,
+        f: impl FnOnce(&Open, &CipherView) -> Result<T>,
+    ) -> Result<T> {
         let st = self.state();
-        let o = st.open.as_ref().ok_or(Error::Locked)?;
+        let o = st.opened(p)?;
         let id = s(p, "id");
-        let v = o.views.iter().find(|v| v.id.is_some_and(|i| i.to_string() == id)).ok_or(Error::NotFound)?;
+        let v = o
+            .views
+            .iter()
+            .find(|v| v.id.is_some_and(|i| i.to_string() == id))
+            .ok_or(Error::NotFound)?;
         f(o, v)
     }
 
     /// Like `with_item`, but refuses items that ask for the master password until it was given.
     fn with_granted<T>(&self, p: &Value, f: impl FnOnce(&CipherView) -> Result<T>) -> Result<T> {
         self.with_item(p, |o, v| {
-            if v.reprompt == bitwarden_vault::CipherRepromptType::Password && !o.granted.contains(s(p, "id")) {
+            if v.reprompt == bitwarden_vault::CipherRepromptType::Password
+                && !o.granted.contains(s(p, "id"))
+            {
                 return Err(Error::Reprompt);
             }
             f(v)
@@ -544,9 +867,13 @@ impl Engine {
     }
 
     async fn verify(&self, p: &Value) -> Result<Value> {
-        let (epoch, unlock) = {
+        let (epoch, unlock, _hold) = {
             let st = self.state();
-            (st.in_time(p)?, st.data.as_ref().ok_or(Error::Locked)?.unlock.clone())
+            (
+                st.in_time(p)?,
+                st.data.as_ref().ok_or(Error::Locked)?.unlock.clone(),
+                self.hold(&st),
+            )
         };
         MasterKey::derive(s(p, "password"), &unlock.salt, &unlock.kdf)
             .and_then(|k| k.decrypt_user_key(unlock.master_key_wrapped_user_key))
@@ -555,30 +882,54 @@ impl Engine {
         if st.epoch != epoch {
             return Err(Error::Superseded);
         }
-        st.open.as_mut().ok_or(Error::Locked)?.granted.insert(s(p, "id").to_owned());
+        st.open
+            .as_mut()
+            .ok_or(Error::Locked)?
+            .granted
+            .insert(s(p, "id").to_owned());
         Ok(Value::Null)
     }
 
-    /// The client holds the keys: drop it before waiting for the network, or they outlive a lock.
-    fn client(&self, p: &Value) -> Result<(At, bool, Client)> {
+    /// Checks that a command came in time, while the vault is open.
+    fn begin(&self, p: &Value) -> Result<(At, bool)> {
         let st = self.state();
-        let at = At { epoch: st.in_time(p)?, account: st.account };
-        Ok((at, st.demo, st.open.as_ref().ok_or(Error::Locked)?.client.clone()))
+        st.opened(p)?;
+        let at = At {
+            epoch: st.epoch,
+            account: st.account,
+        };
+        Ok((at, st.demo))
+    }
+
+    /// Drop them before waiting for the network, or a lock has to wait too.
+    fn keys(&self, st: &State) -> Option<Keys<'_>> {
+        st.open.as_ref().map(|o| Keys {
+            client: o.client.clone(),
+            _hold: self.hold(st),
+        })
     }
 
     /// The same account as when the command started, with its keys if the vault stayed open since.
-    fn still(&self, at: At) -> Result<Option<Client>> {
+    fn still(&self, at: At) -> Result<Option<Keys<'_>>> {
         let st = self.state();
         if st.account != at.account || st.data.is_none() {
             return Err(Error::Superseded);
         }
-        Ok(st.open.as_ref().filter(|_| st.epoch == at.epoch).map(|o| o.client.clone()))
+        Ok(self.keys(&st).filter(|_| st.epoch == at.epoch))
     }
 
     /// Puts one written item into the open vault and the cache.
     async fn store(&self, at: At, cipher: Cipher) -> Result<String> {
-        let view = match self.still(at)? {
-            Some(c) => Some(c.vault().ciphers().decrypt(cipher.clone()).await.map_err(|_| Error::Internal("item decryption"))?),
+        let keys = self.still(at)?;
+        let view = match &keys {
+            Some(k) => Some(
+                k.client
+                    .vault()
+                    .ciphers()
+                    .decrypt(cipher.clone())
+                    .await
+                    .map_err(|_| Error::Internal("item decryption"))?,
+            ),
             None => None,
         };
         let id = cipher.id.ok_or(Error::NotAVault)?;
@@ -590,7 +941,6 @@ impl Engine {
             let d = st.data.as_mut().ok_or(Error::Superseded)?;
             d.ciphers.retain(|c| c.id != Some(id));
             d.ciphers.push(cipher);
-            d.synced_at = d.synced_at.max(Utc::now());
             if st.epoch == at.epoch
                 && let (Some(o), Some(view)) = (st.open.as_mut(), view)
             {
@@ -598,26 +948,43 @@ impl Engine {
                 o.views.push(view);
             }
         }
+        drop(keys);
         self.write_cache()?;
         Ok(id.to_string())
     }
 
     fn body(ctx: EncryptionContext) -> Result<Value> {
-        Ok(serde_json::to_value(bitwarden_api_api::models::CipherRequestModel::from(ctx))?)
+        Ok(serde_json::to_value(
+            bitwarden_api_api::models::CipherRequestModel::from(ctx),
+        )?)
     }
 
     /// Refuses a folder or collection the server would turn down, before anything is sent. A changed
     /// shared item takes two requests, so a late refusal would leave it half saved.
-    fn check_places(&self, view: &CipherView, new_folder: bool, old: &HashSet<String>, new: &[String]) -> Result<()> {
+    fn check_places(
+        &self,
+        view: &CipherView,
+        new_folder: bool,
+        old: &HashSet<String>,
+        new: &[String],
+    ) -> Result<()> {
         let st = self.state();
         let o = st.open.as_ref().ok_or(Error::Locked)?;
-        if new_folder && view.folder_id.is_some() && !o.folders.iter().any(|f| f.id == view.folder_id) {
+        if new_folder
+            && view.folder_id.is_some()
+            && !o.folders.iter().any(|f| f.id == view.folder_id)
+        {
             return Err(Error::NotFound);
         }
-        let Some(org) = view.organization_id else { return Ok(()) };
+        let Some(org) = view.organization_id else {
+            return Ok(());
+        };
         let new: HashSet<String> = new.iter().cloned().collect();
         for id in old.symmetric_difference(&new) {
-            let known = o.collections.iter().find(|c| c.organization_id == org && c.id.is_some_and(|i| i.to_string() == *id));
+            let known = o
+                .collections
+                .iter()
+                .find(|c| c.organization_id == org && c.id.is_some_and(|i| i.to_string() == *id));
             if known.ok_or(Error::Invalid("collection"))?.read_only {
                 return Err(Error::ReadOnly);
             }
@@ -625,26 +992,53 @@ impl Engine {
         Ok(())
     }
 
-    async fn save(&self, p: &Value) -> Result<Value> {
-        let (at, demo, client) = self.client(p)?;
+    /// `given` has the whole form in plain text, so it goes as soon as the item is encrypted.
+    async fn save(&self, given: Value) -> Result<Value> {
+        let (at, demo) = self.begin(&given)?;
         let account = at.account;
+        // Declared in this order, the form is gone before a lock is told so.
+        let hold = self.still(at)?;
+        let p = given;
+        let _turn = self.turn(at.epoch).await?;
+        let keys = self.still(at)?.ok_or(Error::Superseded)?;
+        let client = &keys.client;
         let form = p.get("form").ok_or(Error::Invalid("form"))?;
-        let id = s(form, "id");
+        let id = s(form, "id").to_owned();
         let mut view = if id.is_empty() {
             item::blank(s(form, "type"), Utc::now())?
         } else {
-            self.with_granted(&json!({ "id": id }), |v| {
-                if v.edit && v.view_password && v.deleted_date.is_none() { Ok(v.clone()) } else { Err(Error::ReadOnly) }
-            })?
+            let current = json!({ "id": id, "at": at.epoch });
+            let found = self.with_granted(&current, |v| {
+                // The form shows the item as it was. Writing it over a newer one would undo a change
+                // nobody saw, and the server cannot tell: it only gets the date sent with it.
+                if s(form, "base") != item::base(v) {
+                    return Err(Error::Conflict);
+                }
+                if v.edit && v.view_password && v.deleted_date.is_none() {
+                    Ok(v.clone())
+                } else {
+                    Err(Error::ReadOnly)
+                }
+            });
+            match found {
+                // It was there when the form was opened.
+                Err(Error::NotFound) => return Err(Error::Conflict),
+                found => found?,
+            }
         };
         let old_folder = view.folder_id;
         item::apply(&mut view, form, Utc::now())?;
         let collections: Vec<String> = form
             .get("collectionIds")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
-        let org = s(form, "organizationId");
+        let org = s(form, "organizationId").to_owned();
         if id.is_empty() && !org.is_empty() {
             view.organization_id = Some(org.parse().map_err(|_| Error::Invalid("organization"))?);
             view.folder_id = None;
@@ -653,8 +1047,17 @@ impl Engine {
         if shared && collections.is_empty() {
             return Err(Error::Invalid("collection"));
         }
-        let old_collections: HashSet<String> = view.collection_ids.iter().map(ToString::to_string).collect();
-        self.check_places(&view, view.folder_id != old_folder, &old_collections, &collections)?;
+        let old_collections: HashSet<String> = view
+            .collection_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        self.check_places(
+            &view,
+            view.folder_id != old_folder,
+            &old_collections,
+            &collections,
+        )?;
         if shared {
             view.collection_ids = collections.iter().filter_map(|c| c.parse().ok()).collect();
         }
@@ -662,26 +1065,54 @@ impl Engine {
 
         if demo {
             if view.id.is_none() {
-                view.id = Some(Uuid::new_v4().to_string().parse().map_err(|_| Error::Internal("id"))?);
+                view.id = Some(
+                    Uuid::new_v4()
+                        .to_string()
+                        .parse()
+                        .map_err(|_| Error::Internal("id"))?,
+                );
             }
             view.revision_date = Utc::now();
-            let c = client.vault().ciphers().encrypt(view).await.map_err(|_| Error::Internal("encryption"))?.cipher;
+            let c = client
+                .vault()
+                .ciphers()
+                .encrypt(view)
+                .await
+                .map_err(|_| Error::Internal("encryption"))?
+                .cipher;
+            drop(keys);
             return Ok(json!({ "id": self.store(at, c).await? }));
         }
 
-        let ctx = client.vault().ciphers().encrypt(view).await.map_err(|_| Error::Internal("encryption"))?;
-        drop(client);
+        let ctx = client
+            .vault()
+            .ciphers()
+            .encrypt(view)
+            .await
+            .map_err(|_| Error::Internal("encryption"))?;
+        drop(p);
+        drop((keys, hold));
         let body = Self::body(ctx)?;
         let mut saved = if !id.is_empty() {
-            self.api(account, Method::PUT, &format!("ciphers/{id}"), Some(&body)).await?
+            self.api(account, Method::PUT, &format!("ciphers/{id}"), Some(&body))
+                .await?
         } else if shared {
             let body = json!({ "cipher": body, "collectionIds": collections });
-            self.api(account, Method::POST, "ciphers/create", Some(&body)).await?
+            self.api(account, Method::POST, "ciphers/create", Some(&body))
+                .await?
         } else {
-            self.api(account, Method::POST, "ciphers", Some(&body)).await?
+            self.api(account, Method::POST, "ciphers", Some(&body))
+                .await?
         };
         if moved && !id.is_empty() {
-            let r = self.api(account, Method::PUT, &format!("ciphers/{id}/collections_v2"), Some(&json!({ "collectionIds": collections }))).await?;
+            let r = self
+                .api(
+                    account,
+                    Method::PUT,
+                    &format!("ciphers/{id}/collections_v2"),
+                    Some(&json!({ "collectionIds": collections })),
+                )
+                .await?;
             if let Some(c) = r.get("cipher").filter(|c| c.is_object()) {
                 saved = c.clone();
             }
@@ -691,41 +1122,64 @@ impl Engine {
 
     /// Favourite and folder are personal, so read-only shared items can change them too.
     async fn set_favorite(&self, p: &Value) -> Result<Value> {
-        let (at, demo, _) = self.client(p)?;
-        let account = at.account;
+        let (at, demo) = self.begin(p)?;
+        let _turn = self.turn(at.epoch).await?;
         let id = s(p, "id").to_owned();
         let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
-        let mut cipher = self.cipher(&id)?;
+        let mut cipher = self.unchanged(p)?;
         if !demo {
-            let body = json!({ "folderId": cipher.folder_id.map(|f| f.to_string()), "favorite": on });
-            let saved = self.api(account, Method::PUT, &format!("ciphers/{id}/partial"), Some(&body)).await?;
+            let body =
+                json!({ "folderId": cipher.folder_id.map(|f| f.to_string()), "favorite": on });
+            let path = format!("ciphers/{id}/partial");
+            let saved = self
+                .api(at.account, Method::PUT, &path, Some(&body))
+                .await?;
             cipher = data::parse_cipher(saved)?;
         }
         cipher.favorite = on;
         Ok(json!({ "id": self.store(at, cipher).await? }))
     }
 
-    fn cipher(&self, id: &str) -> Result<Cipher> {
+    /// The item, if it is still the one the user acted on. `base` says which that was.
+    fn unchanged(&self, p: &Value) -> Result<Cipher> {
+        self.with_item(p, |_, v| {
+            if s(p, "base") == item::base(v) {
+                Ok(())
+            } else {
+                Err(Error::Conflict)
+            }
+        })?;
         let st = self.state();
-        let d = st.data.as_ref().ok_or(Error::Locked)?;
-        d.ciphers.iter().find(|c| c.id.is_some_and(|i| i.to_string() == id)).cloned().ok_or(Error::NotFound)
+        let id = s(p, "id");
+        st.data
+            .iter()
+            .flat_map(|d| &d.ciphers)
+            .find(|c| c.id.is_some_and(|i| i.to_string() == id))
+            .cloned()
+            .ok_or(Error::NotFound)
     }
 
     async fn remove(&self, p: &Value, action: &str) -> Result<Value> {
-        let (at, demo, _) = self.client(p)?;
+        let (at, demo) = self.begin(p)?;
         let account = at.account;
+        let _turn = self.turn(at.epoch).await?;
         let id = s(p, "id").to_owned();
-        let mut cipher = self.cipher(&id)?;
+        let mut cipher = self.unchanged(p)?;
         if !cipher.edit {
             return Err(Error::ReadOnly);
         }
         if !demo {
             let path = format!("ciphers/{id}");
-            match action {
-                "trash" => self.api(account, Method::PUT, &format!("{path}/delete"), None).await?,
-                "restore" => self.api(account, Method::PUT, &format!("{path}/restore"), None).await?,
-                _ => self.api(account, Method::DELETE, &path, None).await?,
+            let (method, path) = match action {
+                "trash" => (Method::PUT, format!("{path}/delete")),
+                "restore" => (Method::PUT, format!("{path}/restore")),
+                _ => (Method::DELETE, path),
             };
+            let answer = self.api(account, method, &path, None).await?;
+            // With the item in it the date is the server's, so that the next save matches it.
+            if let Ok(c) = data::parse_cipher(answer) {
+                cipher = c;
+            }
         }
         if action == "delete" {
             {
@@ -733,10 +1187,10 @@ impl Engine {
                 if st.account != account {
                     return Err(Error::Superseded);
                 }
-                let gone = |i: Option<bitwarden_vault::CipherId>| i.is_some_and(|i| i.to_string() == id);
+                let gone =
+                    |i: Option<bitwarden_vault::CipherId>| i.is_some_and(|i| i.to_string() == id);
                 if let Some(d) = st.data.as_mut() {
                     d.ciphers.retain(|c| !gone(c.id));
-                    d.synced_at = d.synced_at.max(Utc::now());
                 }
                 if let Some(o) = st.open.as_mut() {
                     o.views.retain(|v| !gone(v.id));
@@ -751,30 +1205,59 @@ impl Engine {
     }
 
     async fn save_folder(&self, p: &Value) -> Result<Value> {
-        let (at, demo, client) = self.client(p)?;
+        let (at, demo) = self.begin(p)?;
         let account = at.account;
+        let _turn = self.turn(at.epoch).await?;
+        let keys = self.still(at)?.ok_or(Error::Superseded)?;
         let (id, name) = (s(p, "id"), s(p, "name").trim());
         if name.is_empty() {
             return Err(Error::Invalid("name"));
         }
-        let fid = if id.is_empty() { None } else { Some(id.parse().map_err(|_| Error::NotFound)?) };
-        let mut view = FolderView { id: fid, name: name.into(), revision_date: Utc::now() };
+        let fid = if id.is_empty() {
+            None
+        } else {
+            Some(id.parse().map_err(|_| Error::NotFound)?)
+        };
+        let mut view = FolderView {
+            id: fid,
+            name: name.into(),
+            revision_date: Utc::now(),
+        };
         if demo && fid.is_none() {
-            view.id = Some(Uuid::new_v4().to_string().parse().map_err(|_| Error::Internal("id"))?);
+            view.id = Some(
+                Uuid::new_v4()
+                    .to_string()
+                    .parse()
+                    .map_err(|_| Error::Internal("id"))?,
+            );
         }
-        let mut folder = client.vault().folders().encrypt(view).map_err(|_| Error::Internal("encryption"))?;
-        drop(client);
+        let mut folder = keys
+            .client
+            .vault()
+            .folders()
+            .encrypt(view)
+            .map_err(|_| Error::Internal("encryption"))?;
+        drop(keys);
         if !demo {
             let body = json!({ "name": folder.name.to_string() });
             let saved = if id.is_empty() {
-                self.api(account, Method::POST, "folders", Some(&body)).await?
+                self.api(account, Method::POST, "folders", Some(&body))
+                    .await?
             } else {
-                self.api(account, Method::PUT, &format!("folders/{id}"), Some(&body)).await?
+                self.api(account, Method::PUT, &format!("folders/{id}"), Some(&body))
+                    .await?
             };
             folder = data::parse_folder(saved)?;
         }
-        let view = match self.still(at)? {
-            Some(c) => Some(c.vault().folders().decrypt(folder.clone()).map_err(|_| Error::Internal("folder decryption"))?),
+        let keys = self.still(at)?;
+        let view = match &keys {
+            Some(k) => Some(
+                k.client
+                    .vault()
+                    .folders()
+                    .decrypt(folder.clone())
+                    .map_err(|_| Error::Internal("folder decryption"))?,
+            ),
             None => None,
         };
         let fid = folder.id;
@@ -786,7 +1269,6 @@ impl Engine {
             let d = st.data.as_mut().ok_or(Error::Superseded)?;
             d.folders.retain(|f| f.id != fid);
             d.folders.push(folder);
-            d.synced_at = d.synced_at.max(Utc::now());
             if st.epoch == at.epoch
                 && let (Some(o), Some(view)) = (st.open.as_mut(), view)
             {
@@ -794,6 +1276,7 @@ impl Engine {
                 o.folders.push(view);
             }
         }
+        drop(keys);
         self.write_cache()?;
         Ok(json!({ "id": fid.map(|i| i.to_string()) }))
     }
@@ -801,9 +1284,11 @@ impl Engine {
     /// The folder's items stay and become "No folder", as on the server.
     async fn delete_folder(&self, p: &Value) -> Result<Value> {
         let id = s(p, "id");
-        let (At { account, .. }, demo, _) = self.client(p)?;
+        let (At { account, epoch }, demo) = self.begin(p)?;
+        let _turn = self.turn(epoch).await?;
         if !demo {
-            self.api(account, Method::DELETE, &format!("folders/{id}"), None).await?;
+            self.api(account, Method::DELETE, &format!("folders/{id}"), None)
+                .await?;
         }
         {
             let mut st = self.state();
@@ -813,12 +1298,17 @@ impl Engine {
             let hit = |f: Option<bitwarden_vault::FolderId>| f.is_some_and(|f| f.to_string() == id);
             if let Some(d) = st.data.as_mut() {
                 d.folders.retain(|f| !hit(f.id));
-                d.ciphers.iter_mut().filter(|c| hit(c.folder_id)).for_each(|c| c.folder_id = None);
-                d.synced_at = d.synced_at.max(Utc::now());
+                d.ciphers
+                    .iter_mut()
+                    .filter(|c| hit(c.folder_id))
+                    .for_each(|c| c.folder_id = None);
             }
             if let Some(o) = st.open.as_mut() {
                 o.folders.retain(|f| !hit(f.id));
-                o.views.iter_mut().filter(|v| hit(v.folder_id)).for_each(|v| v.folder_id = None);
+                o.views
+                    .iter_mut()
+                    .filter(|v| hit(v.folder_id))
+                    .for_each(|v| v.folder_id = None);
             }
         }
         self.write_cache()?;
@@ -827,29 +1317,49 @@ impl Engine {
 }
 
 fn totp(v: &CipherView) -> Result<Value> {
-    let key = v.login.as_ref().and_then(|l| l.totp.clone()).filter(|t| !t.is_empty()).ok_or(Error::NotFound)?;
+    let key = v
+        .login
+        .as_ref()
+        .and_then(|l| l.totp.clone())
+        .filter(|t| !t.is_empty())
+        .ok_or(Error::NotFound)?;
     let now = Utc::now();
     let r = bitwarden_vault::generate_totp(key, Some(now)).map_err(|_| Error::Invalid("totp"))?;
     let period = i64::from(r.period).max(1);
-    Ok(json!({ "code": r.code, "period": period, "remaining": period - now.timestamp().rem_euclid(period) }))
+    Ok(
+        json!({ "code": r.code, "period": period, "remaining": period - now.timestamp().rem_euclid(period) }),
+    )
 }
 
 fn generate(p: &Value) -> Result<Value> {
     let flag = |n: &str, d: bool| p.get(n).and_then(Value::as_bool).unwrap_or(d);
-    let num = |n: &str, d: u8| p.get(n).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok()).unwrap_or(d);
+    let num = |n: &str, d: u8| {
+        p.get(n)
+            .and_then(Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .unwrap_or(d)
+    };
     let g = Client::new(None).generator();
     let value = if s(p, "kind") == "passphrase" {
         g.passphrase(PassphraseGeneratorRequest {
             num_words: num("words", 6),
-            word_separator: p.get("separator").and_then(Value::as_str).unwrap_or("-").into(),
+            word_separator: p
+                .get("separator")
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .into(),
             capitalize: flag("capitalize", false),
             include_number: flag("number", false),
         })
         .map_err(|_| Error::Invalid("generator"))?
     } else {
         let min = |on: bool| on.then_some(1);
-        let (lower, upper, digits, special) =
-            (flag("lowercase", true), flag("uppercase", true), flag("numbers", true), flag("special", true));
+        let (lower, upper, digits, special) = (
+            flag("lowercase", true),
+            flag("uppercase", true),
+            flag("numbers", true),
+            flag("special", true),
+        );
         g.password(PasswordGeneratorRequest {
             lowercase: lower,
             uppercase: upper,
