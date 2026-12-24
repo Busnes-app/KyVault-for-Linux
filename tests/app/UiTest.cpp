@@ -121,12 +121,29 @@ private Q_SLOTS:
             QTRY_VERIFY(r.find(u"syncProblem"_s)->mapToItem(list, QPointF()).y() >= 0);
             QVERIFY(list->height() >= 150);
             // Somebody further down is not taken away from there.
-            const double down = list->property("contentY").toDouble() + 200;
-            list->setProperty("contentY", down);
+            const auto top = [&] { return list->property("contentY").toDouble() - list->property("originY").toDouble() < 1; };
             r.vault.synced({}, false);
-            QTest::qWait(100);
-            QVERIFY(list->property("contentY").toDouble() > list->property("originY").toDouble() + 20);
+            list->setProperty("currentIndex", 0);
+            QTRY_VERIFY(!r.find(u"syncProblem"_s) && top());
+            list->forceActiveFocus();
+            for (int i = 0; i < 6; ++i)
+                QTest::keyClick(r.window, Qt::Key_Down);
+            double there = 0;
+            const auto still = [&] { // the list glides after the keys for about a second
+                const double before = std::exchange(there, list->property("contentY").toDouble());
+                return qFuzzyCompare(before + 1, there + 1);
+            };
+            QTRY_VERIFY(!top());
+            QTRY_VERIFY((QTest::qWait(150), still()));
+            r.vault.synced(no, false);
+            QTest::qWait(300);
+            QCOMPARE(list->property("contentY").toDouble(), there); // the items did not move
+            r.vault.synced({}, false);
             QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+            list->setProperty("resting", true); // as after scrolling back
+            QTest::qWait(100);
+            r.vault.synced(no, false);
+            QTRY_VERIFY(r.find(u"syncProblem"_s) && top());
         }
         r.vault.synced({}, false);
         QTRY_VERIFY(!r.find(u"syncProblem"_s));
@@ -428,8 +445,8 @@ private Q_SLOTS:
         QCOMPARE(password.size(), 20);
         QVERIFY(r.click(r.find({}, u"Copy password of Bike shed"_s)));
         QCOMPARE(QGuiApplication::clipboard()->text(), password);
-        auto* list = r.find(u"itemList"_s);
-        QTest::mouseClick(r.window, Qt::LeftButton, {}, list->mapToScene(QPointF(100, 30)).toPoint());
+        auto* copy = r.find({}, u"Copy password of Bike shed"_s); // the rest of the row opens the item
+        QTest::mouseClick(r.window, Qt::LeftButton, {}, copy->mapToScene(QPointF(-60, copy->height() / 2)).toPoint());
         QTest::qWait(200);
         QVERIFY(r.click(r.find({}, u"Move to trash"_s)));
         QTest::qWait(300);
