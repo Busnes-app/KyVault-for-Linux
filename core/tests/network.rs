@@ -358,21 +358,40 @@ fn a_folder_that_others_can_replace_is_not_used() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// An access list can give rights to people that no group names, and it looks like group write.
+/// An access list can give rights to people that no group names, and it looks like group write. So a
+/// private group is no help then.
 #[test]
 fn an_access_list_is_noticed() {
-    use kyvault_core::folder::has_acl;
-    use std::os::fd::AsRawFd;
+    use kyvault_core::folder::{has_acl, me, replaceable};
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
     let d = dir("acl");
     std::fs::create_dir_all(&d).expect("folder");
     let f = std::fs::File::open(&d).expect("opens");
     assert!(!has_acl(&f));
+    // A system where nobody else is in the folder's group.
+    mode(&d, 0o775);
+    let gid = f.metadata().expect("stat").gid();
+    let lists = dir("acl-lists");
+    std::fs::create_dir_all(lists.join("etc")).expect("folder");
+    for (file, text) in [
+        (
+            "passwd",
+            format!("tom:x:{}:{gid}::/home/tom:/bin/sh\n", me()),
+        ),
+        ("group", format!("tom:x:{gid}:\n")),
+        ("nsswitch.conf", "passwd: files\ngroup: files\n".to_owned()),
+    ] {
+        std::fs::write(lists.join("etc").join(file), text).expect("writes");
+    }
+    let why = |lists| replaceable(&f, &f.metadata().expect("stat"), lists);
+    assert_eq!(why(Some(&*lists)), None);
+    assert_eq!(why(None), Some("open_to_group"));
     // The kernel's own layout: a version, then kind, rights and ID of each entry.
     let mut list = 2_u32.to_le_bytes().to_vec();
     let none = u32::MAX;
     for (kind, rights, id) in [
         (1_u16, 7_u16, none),
-        (2, 7, kyvault_core::folder::me()),
+        (2, 7, me()),
         (4, 0, none),
         (16, 7, none),
         (32, 0, none),
@@ -397,8 +416,10 @@ fn an_access_list_is_noticed() {
     } else {
         assert_eq!(done, 0, "{e}");
         assert!(has_acl(&f));
+        assert_eq!(why(Some(&*lists)), Some("open_to_group"));
     }
     let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&lists);
 }
 
 #[test]

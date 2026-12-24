@@ -1476,7 +1476,10 @@ impl Engine {
             // It went where this account cannot see it.
             Ok(None) => Ok(json!({ "id": null, "gone": true })),
             Ok(Some(now)) if now == wanted => Ok(json!({ "id": id })),
-            Ok(Some(now)) if now == old => Err(Error::CollectionsNotChanged),
+            // Without an answer the server may still be at it.
+            Ok(Some(now)) if now == old && refused != Some(Error::Unsure) => {
+                Err(Error::CollectionsNotChanged)
+            }
             // Neither of the two reached the server, or it did not know the session.
             Err(_) if matches!(refused, Some(Error::Offline | Error::SessionEnded)) => {
                 Err(Error::CollectionsNotChanged)
