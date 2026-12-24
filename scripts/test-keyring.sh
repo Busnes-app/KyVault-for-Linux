@@ -17,7 +17,13 @@ done
 cache="${KY_CACHE:-$HOME/.cache/kyvault-dev}"
 mkdir -p "$cache"
 dir="$(mktemp -d -p "$cache")"
+# D-Bus takes no socket with a longer path than 99.
+[[ ${#dir} -le 95 ]] || { rmdir "$dir"; echo "FAILED: the path of KY_CACHE is too long for a socket: $cache" >&2; exit 1; }
 trap 'kill $(jobs -p) 2>/dev/null || true; wait; rm -rf "$dir"' EXIT
+# For flatpak itself: the two as they are, also when there is none, as on CI.
+real=(env)
+for v in XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS; do [[ -n "${!v:-}" ]] || real+=(-u "$v"); done
+for v in XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS; do [[ -z "${!v:-}" ]] || real+=("$v=${!v}"); done
 real_runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 real_bus="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$real_runtime/bus}"
 # What runs on the private bus gets a runtime folder of its own, so that nothing of it can stand in for the desktop's. In
@@ -52,7 +58,7 @@ mounts=()
 for b in "${builds[@]}"; do mounts+=(--filesystem="$b":ro); done
 # flatpak itself needs the real bus; only the test gets the private one. The builds may come from another folder, where
 # check.sh put the keychain library: CI hands them from job to job.
-inside=(env XDG_RUNTIME_DIR="$real_runtime" DBUS_SESSION_BUS_ADDRESS="$real_bus" flatpak run --devel --die-with-parent --unshare=network "${mounts[@]}"
+inside=("${real[@]}" flatpak run --devel --die-with-parent --unshare=network "${mounts[@]}"
   --filesystem="$cache" --command=env org.kde.Sdk//6.11 DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" KY_PRIVATE_BUS=1
   XDG_RUNTIME_DIR="$dir/run" LD_LIBRARY_PATH="$cache/deps/lib" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software)
 keyring_test() { # <how many must pass, with Qt's own first and last> <build folder> <arguments>: none may be skipped

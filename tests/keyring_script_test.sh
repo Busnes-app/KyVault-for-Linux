@@ -4,7 +4,7 @@
 set -uo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "${1:?}"
-work="$(mktemp -d -p "$(realpath "$1")")"
+work="$(mktemp -d "$(realpath "$1")/t.XXXX")" # short names: a socket's path has a limit, and CI's folder is long
 trap 'rm -rf "$work"' EXIT
 cd "$work" || exit 1
 mkdir bin
@@ -15,9 +15,9 @@ shift
 exec env "$@"
 X
 chmod +x bin/flatpak
-export PATH="$work/bin:$PATH" KY_CACHE="$work/cache"
+export PATH="$work/bin:$PATH" KY_CACHE="$work/c"
 fresh() {
-  rm -rf repo build cache
+  rm -rf repo build c
   mkdir -p repo/tests/app build/app build/tests
   cp -r "$repo/scripts" repo/
   cp "$repo"/tests/app/*.py repo/tests/app/
@@ -61,4 +61,6 @@ want "a keyring that never gets ready" 1 "the throwaway keyring did not start"
 # shellcheck disable=SC2016
 sed -i 's/n < 200/n < 20/; s|<listen>unix:path=$dir/bus|<listen>unix:path=$dir/x|; s|-l "$dir/bus"|-l "$dir/x"|' repo/scripts/test-keyring.sh
 want "no bus" 1 "the private bus did not start"
+long="$work/$(printf '%090d' 0)"
+KY_CACHE="$long" want "a path too long for a socket" 1 "too long for a socket"
 exit $bad
