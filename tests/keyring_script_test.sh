@@ -24,6 +24,8 @@ fresh() {
   touch build/CMakeCache.txt build/app/kyvault
   cat >build/tests/KeyringTest <<'X'
 #!/usr/bin/env bash
+# The runtime folder beside the private bus, and only ours.
+[[ "$XDG_RUNTIME_DIR" == "$(dirname "${DBUS_SESSION_BUS_ADDRESS#unix:path=}")/run" && "$(stat -c %a "$XDG_RUNTIME_DIR")" == 700 ]] || exit 1
 [[ "$KY_NO_SERVICE" == 1 ]] && passed=3 || passed="${PASSED:-6}"
 echo "Totals: $passed passed, 0 failed, ${SKIPPED:-0} skipped, 0 blacklisted, 1ms"
 X

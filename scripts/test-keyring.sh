@@ -20,7 +20,8 @@ dir="$(mktemp -d -p "$cache")"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait; rm -rf "$dir"' EXIT
 real_runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 real_bus="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$real_runtime/bus}"
-# What runs on the private bus gets a runtime folder of its own, so that nothing of it can stand in for the desktop's.
+# What runs on the private bus gets a runtime folder of its own, so that nothing of it can stand in for the desktop's. In
+# the SDK as well: flatpak sets /run/user/<number> there, with a way to the desktop's bus in it.
 mkdir -m 700 "$dir/run"
 export XDG_RUNTIME_DIR="$dir/run"
 export KY_PRIVATE_BUS=1 DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus"
@@ -53,7 +54,7 @@ for b in "${builds[@]}"; do mounts+=(--filesystem="$b":ro); done
 # check.sh put the keychain library: CI hands them from job to job.
 inside=(env XDG_RUNTIME_DIR="$real_runtime" DBUS_SESSION_BUS_ADDRESS="$real_bus" flatpak run --devel --die-with-parent --unshare=network "${mounts[@]}"
   --filesystem="$cache" --command=env org.kde.Sdk//6.11 DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" KY_PRIVATE_BUS=1
-  LD_LIBRARY_PATH="$cache/deps/lib" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software)
+  XDG_RUNTIME_DIR="$dir/run" LD_LIBRARY_PATH="$cache/deps/lib" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software)
 keyring_test() { # <how many must pass, with Qt's own first and last> <build folder> <arguments>: none may be skipped
   local want="Totals: $1 passed, 0 failed, 0 skipped, 0 blacklisted," program="$2/tests/KeyringTest"
   shift 2
