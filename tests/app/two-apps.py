@@ -83,8 +83,11 @@ class Watch:
         return sorted(paths)
 
 
+SEEDS = (("data", "vault.cache", "x"), ("data", "vault.offline", "x"), ("config", "vault.ini", "[General]\n"), ("cache", "vault/kept", "x"))
+
+
 def seed(app):
-    for kind, name, text in (("data", "vault.cache", "x"), ("data", "vault.offline", "x"), ("config", "vault.ini", "[General]\n"), ("cache", "vault/kept", "x")):
+    for kind, name, text in SEEDS:
         path = home / kind / app / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -126,7 +129,10 @@ for app, other in (apps, apps[::-1]):
     seed(app)
     seed(other)
     before = (files(other), entry(other))
-    check(f"{other} has something to lose", len(before[0]) == 4 and list(before[1].values()) == [b"{}"])
+    # An app that ran before also left its lock file, which is never deleted.
+    there = set(before[0]) - {home / "data" / other / "vault.lock"}
+    check(f"{other} has files to lose", there == {home / kind / other / name for kind, name, _ in SEEDS})
+    check(f"{other} has an entry to lose", list(before[1].values()) == [b"{}"])
     asked = len((work / "asked").read_text())
     own, foreign = Watch(app), Watch(other)
     process = start(app)
