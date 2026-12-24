@@ -25,8 +25,8 @@ Krotri Account sign-in is not available on Linux yet.
   or a keyring entry that cannot be deleted is reported. The app's own folder may not be a link. After a new sign-in the
   copy from before stays, with its key, until the new one is on the disk.
 - Answers from a server have a size limit, and settings for the master password a lowest and a highest value.
-- A server that wants a newer app for an account, and settings for the master password that are too low, get their own
-  message.
+- A server that wants a newer app for an account gets its own message. So do settings for the master password that this
+  app does not accept, also when they first show at a sync: the message says what to choose in the web vault.
 - A sync notices when the server ended the session and when the account's keys changed.
 - When the server ends a session, the vault locks and asks for a new sign-in, also after a restart, a crash or a keyring
   that did not answer. The offline copy stays until you sign out. The server does not say why it ended the session, and

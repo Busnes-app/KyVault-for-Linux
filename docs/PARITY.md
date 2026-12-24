@@ -7,7 +7,7 @@ Both sign in to a self-hosted server; neither can sign in to a hosted Krotri acc
 
 | Feature | Notes |
 | --- | --- |
-| Master-password sign-in | Self-hosted servers. PBKDF2 from 5,000 rounds, Argon2id from 2 rounds and 16 MiB; the server also allows 1 round and 15 MiB, which the SDK does not derive. Accounts with the newer keys (V2) as well |
+| Master-password sign-in | Self-hosted servers. PBKDF2 from 5,000 rounds, Argon2id from 2 rounds and 16 MiB; the server also allows 1 round and 15 MiB, which the SDK does not derive. The message for settings outside the limits is the one of Vault for Android. Accounts with the newer keys (V2) as well |
 | Second step: authenticator app, email, YubiKey code, recovery code | Only the authenticator app is tested against a real server; for the others, what is asked for and sent |
 | Refusing Krotri addresses in the self-hosted form | Krotri build only |
 | Showing which server the account belongs to | Menu, Settings, lock screen |
