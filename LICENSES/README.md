@@ -9,5 +9,7 @@ The app as a whole is GPL-3.0-only ([LICENSE](../LICENSE)). It contains:
 | Other Rust crates | MIT, Apache-2.0, BSD, ISC, Unicode, Zlib, MPL-2.0 and similar | [docs/RUST-CRATES.md](../docs/RUST-CRATES.md); full texts in the Flatpak, `rust-crates.txt` |
 | Rust standard library, linked in | MIT or Apache-2.0, with parts under similar licences | in the same `rust-crates.txt` |
 
+The test vectors in `core/tests/vectors` come from the Bitwarden SDK (GPL-3.0) and are not part of the app.
+
 All of these can be combined into a GPL-3.0-only program. `scripts/licences.py` checks the crates on every CI run
 and stops on a licence it does not know.
