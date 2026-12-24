@@ -33,5 +33,6 @@ set_tests_properties(LiveTest PROPERTIES SKIP_RETURN_CODE 77)
 find_program(PYTHON3 python3 REQUIRED)
 add_test(NAME BundleCheck COMMAND ${PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/check_bundle_test.py $<TARGET_FILE:kyvault> ${KY_BRAND}
   $<$<BOOL:${KYVAULT_LOOPBACK_TEST}>:loopback-test>)
+add_test(NAME BuildScript COMMAND ${PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/build_script_test.py ${CMAKE_BINARY_DIR}/build-script)
 add_test(NAME BrandIdentity COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/brand-check
   -DVERSION=${PROJECT_VERSION} -DBUILD=${CMAKE_BINARY_DIR} -DBRAND=${KY_BRAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/BrandIdentity.cmake)
