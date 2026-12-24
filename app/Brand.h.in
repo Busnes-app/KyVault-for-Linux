@@ -5,6 +5,10 @@
 #define KY_APP_ID "@KY_APP_ID@"
 #define KY_APP_DOMAIN "@KY_APP_DOMAIN@"
 #define KY_APP_SHORT_NAME "@KY_APP_SHORT_NAME@"
+#define KY_EXECUTABLE "@KY_EXECUTABLE@"
+#define KY_KEYRING_SERVICE KY_APP_ID
+// The app's folder for settings, data and cache, in the user's folder for each of them.
+#define KY_APP_FOLDER KY_APP_ID
 #define KY_BRAND_NAME "@KY_BRAND_NAME@"
 #define KY_BRAND_OPERATOR_LINE "@KY_BRAND_OPERATOR_LINE@"
 #define KY_BRAND_EULA_URL "@KY_BRAND_EULA_URL@"

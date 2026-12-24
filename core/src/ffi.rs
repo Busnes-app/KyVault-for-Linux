@@ -14,6 +14,15 @@ use zeroize::Zeroize;
 
 use crate::{engine::Engine, error::Error};
 
+/// What this core was built as, for scripts/check-bundle.py to read out of a finished package.
+static BUILD: &str = if cfg!(feature = "krotri") {
+    "KY-CORE-BUILD{krotri}"
+} else if cfg!(feature = "loopback-test") {
+    "KY-CORE-BUILD{ky,loopback-test}"
+} else {
+    "KY-CORE-BUILD{ky}"
+};
+
 pub struct KvCore {
     runtime: tokio::runtime::Runtime,
     engine: Engine,
@@ -35,6 +44,7 @@ pub unsafe extern "C" fn kv_new(data_dir: *const c_char, why: *mut *mut c_char) 
     let dir = Path::new(OsStr::from_bytes(
         unsafe { CStr::from_ptr(data_dir) }.to_bytes(),
     ));
+    std::hint::black_box(BUILD); // so that it is in the program
     let made = catch_unwind(|| {
         // First, so that a process that may not go on has done nothing else.
         let engine = Engine::open(dir)?;

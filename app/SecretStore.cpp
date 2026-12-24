@@ -7,7 +7,7 @@
 namespace {
 
 // Each app has its own entry. ctest and scripts/test-keyring.sh pin both.
-const QString kService = QStringLiteral(KY_APP_ID);
+const QString kService = QStringLiteral(KY_KEYRING_SERVICE);
 
 SecretStore::Result resultOf(const QKeychain::Job* job)
 {

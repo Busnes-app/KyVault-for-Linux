@@ -19,7 +19,7 @@
 
 void setIdentity()
 {
-    QCoreApplication::setOrganizationName(QStringLiteral(KY_APP_ID)); // Qt's settings and cache folders
+    QCoreApplication::setOrganizationName(QStringLiteral(KY_APP_FOLDER)); // Qt's settings and cache folders
     QCoreApplication::setOrganizationDomain(QStringLiteral(KY_APP_DOMAIN));
     QCoreApplication::setApplicationName(QStringLiteral(KY_APP_SHORT_NAME));
     QCoreApplication::setApplicationVersion(QStringLiteral(KYVAULT_VERSION));
@@ -30,7 +30,7 @@ void setIdentity()
 
 QString dataFolder()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/" KY_APP_ID);
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/" KY_APP_FOLDER);
 }
 
 void loadFonts()

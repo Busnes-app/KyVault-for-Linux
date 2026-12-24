@@ -16,6 +16,12 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 
+// What this program is, for scripts/check-bundle.py to read out of a finished package. Made from the same names the
+// program uses, so one that was built as the other app says so here, whatever the package around it is called.
+[[gnu::used, gnu::retain]] static const char kIdentity[] =
+    "KY-APP-IDENTITY{\"id\":\"" KY_APP_ID "\",\"domain\":\"" KY_APP_DOMAIN "\",\"name\":\"" KY_APP_SHORT_NAME "\",\"program\":\"" KY_EXECUTABLE
+    "\",\"product\":\"" KY_BRAND_NAME "\",\"keyring\":\"" KY_KEYRING_SERVICE "\",\"folder\":\"" KY_APP_FOLDER "\"}";
+
 int main(int argc, char** argv)
 {
     // No core dumps and no ptrace by other processes of this user: memory holds an open vault.
