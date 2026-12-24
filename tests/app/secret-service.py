@@ -82,5 +82,5 @@ def ready(bus, _name):
         bus.register_object(p, info[S + "Collection"], call, get, None)
 
 
-Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.secrets", 0, ready, None, lambda *_: os._exit(1))
+Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.secrets", 0, ready, lambda *_: print("ready", flush=True), lambda *_: os._exit(1))
 GLib.MainLoop().run()

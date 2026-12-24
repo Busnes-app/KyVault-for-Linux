@@ -39,6 +39,39 @@ jobs:
           persist-credentials: false
       - run: scripts/ci-setup.sh
       - run: scripts/sdk.sh scripts/check.sh ${{ matrix.brand }}
+      # What the Keyring job runs, so that it has nothing to build. A tar keeps the links and who may run a file.
+      - run: |
+          cd "$KY_CACHE"
+          tar -cf "$GITHUB_WORKSPACE/build-$BRAND.tar" "build-$BRAND"/{CMakeCache.txt,app/k*vault,tests/KeyringTest} deps/lib
+        env:
+          BRAND: ${{ matrix.brand }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.brand }}
+          path: build-${{ matrix.brand }}.tar
+          if-no-files-found: error
+          retention-days: 1
+  keyring:
+    # Both programs on one bus and with one keyring. Runs in no other job: ctest skips KeyringTest without them.
+    name: Keyring
+    needs: app
+    if: ${{ !cancelled() }} # without a build it has to fail; a job that is skipped counts as passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          merge-multiple: true
+      - run: scripts/ci-setup.sh
+      - run: |
+          mkdir -p "$KY_CACHE"
+          for brand in krotri ky; do tar -C "$KY_CACHE" -xf "build-$brand.tar"; done
+          tests/keyring_script_test.sh "$KY_CACHE"
+          scripts/test-keyring.sh "$KY_CACHE/build-krotri" "$KY_CACHE/build-ky"
   flatpak:
     name: Flatpak ${{ matrix.brand }} ${{ matrix.arch }}
     strategy:
