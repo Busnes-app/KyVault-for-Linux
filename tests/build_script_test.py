@@ -15,11 +15,12 @@ from pathlib import Path
 
 work = Path(sys.argv[1]).resolve()
 script = Path(__file__).resolve().parents[1] / "packaging/flatpak/build.sh"
-# $1 is the step. The bundle step leaves half a file behind, and the check sees whether the final name is still free.
+# $1 is the step. AFTER is a command that runs when the check has passed and before the script goes on. The bundle step leaves half a file behind, and the check sees whether the final name is still free.
 STEP = """
-if [[ "$1" == bundle ]]; then for file in "$@"; do [[ "$file" == /*.flatpak* ]] && echo new >"$file"; done; fi
+if [[ "$1" == bundle ]]; then for file in "$@"; do [[ "$file" == /*.flatpak* ]] && echo "${CONTENT:-new}" >"$file"; done; fi
 if [[ "$1" == check ]]; then [[ -f "${@: -1}" && ! -e "$OUT" ]] || { echo "the unchecked file has the final name"; touch "$SEEN.bad"; }; fi
 touch "$SEEN.$1"
+if [[ "$1" == check && -n "${AFTER:-}" ]]; then after="$AFTER"; unset AFTER; eval "$after"; fi
 if [[ "$FAIL" == "$1" ]]; then exit 3; fi
 if [[ "$WAIT" == "$1" ]]; then
   if [[ "$SWALLOW" == 1 ]]; then trap 'exit 0' INT; fi
@@ -86,5 +87,59 @@ for name, last, how in cases:
         reached = set(steps[:2])
     assert code != 0 and content is None and left == clean, f"{name}: {code}, {content!r}, {left}\n{said}"
     assert reached - {"waits"} == set(steps[:steps.index(last) + 1] if last else []), f"{name}: it went as far as {reached}\n{said}"
+
+
+def second(name, checkout, output, brand="ky"):
+    """Build A stops between its check and its renaming. Then B runs from start to end, and after that A goes on."""
+    a, b = tree(f"{name}-a"), None
+    b = a if checkout == "same" else tree(f"{name}-b")
+    out = a / "out/app.flatpak"
+    other = {"same": out, "neighbour": a / "out/b.flatpak", "through a link": a / "way/app.flatpak",
+             "elsewhere": a / "elsewhere/app.flatpak"}[output]
+    (a / "way").symlink_to("out")
+    out.write_text("old\n")
+    env = {**os.environ, "PATH": f"{a / 'bin'}:{os.environ['PATH']}", "KY_BRAND": "krotri", "OUT": str(out), "SEEN": str(a / "seen"), "FAIL": "",
+           "WAIT": "", "CONTENT": "A", "AFTER": f"KY_BRAND={brand} CONTENT=B SEEN='{b}/seenb' bash '{b}/packaging/flatpak/build.sh' '{other}' >'{a}/b.txt' 2>&1; "
+           f"echo $? >'{a}/b.code'; ls -A '{a}/out' '{a}/packaging/flatpak' >'{a}/b.left'"}
+    ran = subprocess.run(["bash", a / "packaging/flatpak/build.sh", out], env=env, capture_output=True, text=True, timeout=25)
+    said, code, left = ((a / f).read_text() for f in ("b.txt", "b.code", "b.left"))
+    assert ran.returncode == 0 and out.read_text() == "A\n", f"{name}: {ran} {out.read_text() if out.exists() else None!r}\n{said}"
+    assert code == "1\n" and "Another build is using" in said and not list(b.glob("seenb.*")), f"{name}: B went on: {code} {said}"
+    assert ".krotri.yaml" in left and ".app.flatpak.unchecked-" in left and "app.flatpak\n" not in left.replace(".app.flatpak", ""), left
+    assert {p.name for p in (a / "out").iterdir()} == {"app.flatpak"}, f"{name}: {list((a / 'out').iterdir())}"
+
+
+pairs = [("same", "same"), ("same", "elsewhere"), ("same", "neighbour"), ("same", "through a link"), ("another", "same"), ("another", "through a link")]
+for n, (checkout, output) in enumerate(pairs):
+    second(f"two-{n}", checkout, output)
+
+# What is not an ordinary file at the name stays, with all that it leads to.
+for name in ("link", "link-to-nothing", "link-to-folder", "folder", "pipe"):
+    top = tree(name)
+    out, target = top / "out/app.flatpak", top / "target"
+    if name in ("link", "link-to-nothing"):
+        out.symlink_to(target)
+        if name == "link":
+            target.write_text("theirs\n")
+    elif name == "link-to-folder":
+        target.mkdir()
+        out.symlink_to(target)
+    elif name == "folder":
+        out.mkdir()
+    else:
+        os.mkfifo(out)
+    before = (os.lstat(out), target.exists())
+    env = {**os.environ, "PATH": f"{top / 'bin'}:{os.environ['PATH']}", "KY_BRAND": "ky", "OUT": str(out), "SEEN": str(top / "seen"), "FAIL": "", "WAIT": ""}
+    ran = subprocess.run(["bash", top / "packaging/flatpak/build.sh", out], env=env, capture_output=True, text=True, timeout=25)
+    assert ran.returncode == 1 and "is not an ordinary file" in ran.stderr and not list(top.glob("seen.*")), f"{name}: {ran}"
+    assert (os.lstat(out), target.exists()) == before and (name != "link" or target.read_text() == "theirs\n"), name
+
+# What a killed build left is cleared by the next one, and only that.
+top = tree("after-a-kill")
+(top / "out/.app.flatpak.unchecked-abcdef").mkdir()
+(top / "out/.other.flatpak.unchecked-abcdef").mkdir()
+env = {**os.environ, "PATH": f"{top / 'bin'}:{os.environ['PATH']}", "KY_BRAND": "ky", "OUT": str(top / "out/app.flatpak"), "SEEN": str(top / "seen"), "FAIL": "", "WAIT": ""}
+subprocess.run(["bash", top / "packaging/flatpak/build.sh", top / "out/app.flatpak"], env=env, check=True, capture_output=True)
+assert {p.name for p in (top / "out").iterdir()} == {"app.flatpak", ".other.flatpak.unchecked-abcdef"}
 shutil.rmtree(work)
-print(f"ok: nothing is left after {len(cases)} kinds of failure")
+print(f"ok: nothing is left after {len(cases)} kinds of failure, {len(pairs)} second builds and 5 odd files change nothing")
