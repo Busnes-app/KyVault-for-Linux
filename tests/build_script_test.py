@@ -24,7 +24,9 @@ if [[ "$1" == check && -n "${AFTER:-}" ]]; then after="$AFTER"; unset AFTER; eva
 if [[ "$FAIL" == "$1" ]]; then exit 3; fi
 if [[ "$WAIT" == "$1" ]]; then
   if [[ "$SWALLOW" == 1 ]]; then trap 'exit 0' INT; fi
-  touch "$SEEN.waits"; sleep 30
+  : >"$SEEN.waits" # no program: bash goes on after a Ctrl-C when the one it waits for ends well just then
+  if [[ "$SWALLOW" == 1 ]]; then while :; do sleep 0.1; done; fi
+  sleep 30
 fi
 """
 
