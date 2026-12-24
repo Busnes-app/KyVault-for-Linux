@@ -24,13 +24,16 @@ Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen s
   program, desktop, icon and D-Bus names, keyring service, settings, data, cache and licence folders are made from it
   (`KY_APP_ID`, `setIdentity`, `dataFolder`). Only tests write an ID out, to pin it: an ID is permanent once its app is
   released. Neither app opens, changes or deletes anything of the other, and there is no migration between them.
-- **A package goes out only after `scripts/check-bundle.py`** passed on the finished file. `build.sh` builds under another name
-  and renames after the check, so after a failure nothing is at the output path. The check has the list of every file we
-  make and refuses one more or less, links included. Launcher, bus service, store entry and icons are compared whole with
-  what `manifest.py` makes of the templates; so is what shops and flatpak read from the head of the file. It reads what the
-  program was built as (`kIdentity` in `app/main.cpp`, `BUILD` in `core/src/ffi.rs`) and compares every permission with the
-  manifest. A new file in the package needs a line in the check; a new permission only one in the manifest, unless it is of
-  a new kind. Nothing in a package may hold the other app's ID.
+- **A package goes out only after `scripts/check-bundle.py`** passed on the finished file. `build.sh` builds in a folder of its
+  own beside the output and renames after the check, so after a failure nothing is at the output path. One build at a time
+  in a checkout, and one into a folder: a second is refused. It also refuses an output that is a link or a folder.
+- **What that check compares.** Paths and link targets, exactly, for every file: one more or less is refused. Contents only of
+  the launcher, the bus service, the store entry, the icons and the licences in `LICENSES/`, with what `manifest.py` makes of
+  the templates and with the files here; the icons for shops are scaled by the tools, so they only have to look the same
+  (`ICON_LIMIT`). Selected values in the head of the file, not all of it. What the program was built as (`kIdentity` in
+  `app/main.cpp`, `BUILD` in `core/src/ffi.rs`), and every permission, with the manifest. A new file in the package needs a
+  line in the check; a new permission only one in the manifest, unless it is of a new kind. Nothing in a package may hold
+  the other app's ID. What cannot be read is refused.
 - **What that check proves:** the file is ours by its own statements and holds what we expect. It is there against mistakes,
   not against somebody who wants to deceive it. It does not run the program, so it says nothing about how that behaves, and
   a string that is split or compressed is not found. How both programs behave is what `scripts/test-keyring.sh` tests.
