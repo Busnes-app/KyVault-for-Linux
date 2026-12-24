@@ -17,6 +17,7 @@ async fn views() -> Vec<CipherView> {
 #[tokio::test]
 async fn wrong_password_opens_nothing() {
     let (data, _) = demo::create().await.expect("sample data");
+    // Not a real password: it must open nothing.
     assert_eq!(
         unlock_client(&data, "wrong").await.err(),
         Some(Error::WrongPassword)

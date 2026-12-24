@@ -27,7 +27,8 @@ use crate::{
     keys::unlock_client,
 };
 
-/// Shown on the demo lock screen, so locking can be tried too.
+/// Shown on the demo lock screen, so locking can be tried too. No secret: it opens only the sample data
+/// made here, never an account on a server.
 pub const PASSWORD: &str = "demo";
 pub const EMAIL: &str = "demo@example.com";
 

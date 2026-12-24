@@ -104,6 +104,7 @@ async fn accounts_unlock_and_decrypt() {
             let open = client.vault().folders().decrypt(sealed).expect("decrypts");
             assert_eq!(json!(open.name), f["decrypted"]["name"], "{name}");
         }
+        // Not a real password: it must open nothing.
         assert_eq!(
             unlock_client(&data, "wrong").await.err(),
             Some(Error::WrongPassword),
