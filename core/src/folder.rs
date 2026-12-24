@@ -162,7 +162,10 @@ pub fn has_acl(folder: &File) -> bool {
 
 /// Whether somebody else could put another folder in the place of what is in this one. With the sticky
 /// bit (as on `/tmp`) only the owner of an entry can, and the next one is checked as well.
-fn replaceable(folder: &File, m: &fs::Metadata) -> Option<&'static str> {
+///
+/// `lists` is where the system's lists of users and groups are: `/`, except in tests, and `None` where
+/// they are not this computer's.
+pub fn replaceable(folder: &File, m: &fs::Metadata, lists: Option<&Path>) -> Option<&'static str> {
     if !belongs(m.uid()) {
         return Some("not_yours");
     }
@@ -172,8 +175,7 @@ fn replaceable(folder: &File, m: &fs::Metadata) -> Option<&'static str> {
     if m.mode() & 0o002 != 0 {
         return Some("open_to_all");
     }
-    let private =
-        || !system_is_hidden() && !has_acl(folder) && only_mine(m.gid(), me(), Path::new("/"));
+    let private = || lists.is_some_and(|root| !has_acl(folder) && only_mine(m.gid(), me(), root));
     (m.mode() & 0o020 != 0 && !private()).then_some("open_to_group")
 }
 
@@ -208,11 +210,12 @@ fn walk(dir: &Path, make: bool) -> Result<File> {
     if !dir.is_absolute() {
         return Err(refuse("unusable", dir));
     }
+    let lists = (!system_is_hidden()).then_some(Path::new("/"));
     let root = || {
         let top = Path::new("/");
         let f = File::open(top).map_err(|e| failed(&e, top))?;
         let m = f.metadata().map_err(|e| failed(&e, top))?;
-        replaceable(&f, &m).map_or(Ok(f), |why| Err(refuse(why, top)))
+        replaceable(&f, &m, lists).map_or(Ok(f), |why| Err(refuse(why, top)))
     };
     let mut at = root()?;
     let mut shown = PathBuf::from("/");
@@ -274,7 +277,7 @@ fn walk(dir: &Path, make: bool) -> Result<File> {
             }
             return Ok(f);
         }
-        if let Some(why) = replaceable(&next, &m) {
+        if let Some(why) = replaceable(&next, &m, lists) {
             return Err(refuse(why, &shown));
         }
         at = next;

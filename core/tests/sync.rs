@@ -1907,7 +1907,7 @@ async fn a_shared_item_is_saved_even_when_its_collections_are_not() {
     let v2 = "/collections_v2";
     let no = move |status| vec![(v2, status, json!({ "message": "no" }))];
     type Set = Box<dyn Fn(&mut World, &str)>;
-    let cases: [(&str, Set, Result<(), Error>); 8] = [
+    let cases: [(&str, Set, Result<(), Error>); 9] = [
         ("works", Box::new(|_, _| ()), Ok(())),
         (
             "refused",
@@ -1917,7 +1917,13 @@ async fn a_shared_item_is_saved_even_when_its_collections_are_not() {
         (
             "failed",
             Box::new(move |w, _| w.instead = no(500)),
-            Err(Error::CollectionsNotChanged),
+            Err(Error::CollectionsUnsure),
+        ),
+        (
+            // Something on the way gave up waiting, and the server does it after the app has looked.
+            "late",
+            Box::new(move |w, _| w.instead = no(504)),
+            Err(Error::CollectionsUnsure),
         ),
         (
             "answer lost",
@@ -1987,6 +1993,12 @@ async fn a_shared_item_is_saved_even_when_its_collections_are_not() {
             continue;
         }
         assert_eq!(secret(&e, &id).await, "new text", "{name}");
+        if name == "late" {
+            s.change(|w| w.item(&id)["collectionIds"] = json!([ids[1], ids[2]]));
+            sync(&e).await.expect("syncs");
+            let shown = e.go("item", json!({ "id": id })).await.expect("item");
+            assert_eq!(shown["collectionIds"], json!([ids[1], ids[2]]));
+        }
         // The next edit starts from what the server has.
         let writes = s.writes();
         let next = json!({ "form": form_of(&e, &id).await });
