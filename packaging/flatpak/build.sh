@@ -43,7 +43,7 @@ trap 'rm -f "$manifest"; rm -rf "$unchecked"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-rm -rf "$folder/.$name.unchecked-"* # of a build that was killed; ours is the only one now
+# A build that was killed (SIGKILL, power cut) leaves its folder. It is not cleared here: it could be somebody else's.
 unchecked="$(mktemp -d "$folder/.$name.unchecked-XXXXXX")"
 python3 scripts/manifest.py "$brand" >"$manifest"
 id="$(sed -n 's/^app-id: //p' "$manifest")"

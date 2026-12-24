@@ -94,18 +94,26 @@ def composed(meta, desktop, app_id):
 def squares(png, size, n=16):
     """A square PNG of this size as n times n mean colours, each times its opacity. None when it is no such picture."""
     try:
-        parts, at = {}, 8
-        while at < len(png):
+        parts, at, kind = {}, 8, b""
+        while kind != b"IEND":
             length, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
-            parts[kind] = parts.get(kind, b"") + png[at + 8:at + 8 + length]
+            data, check = png[at + 8:at + 8 + length], png[at + 8 + length:at + 12 + length]
+            if len(kind) != 4 or check != zlib.crc32(kind + data).to_bytes(4, "big"):
+                return None
+            parts[kind] = parts.get(kind, b"") + data
             at += length + 12
+        if at != len(png):
+            return None
         colour = parts[b"IHDR"][9]
         # Eight bits without interlace, as RGB, with a palette or as RGBA: what the tools write.
         if png[:8] != b"\x89PNG\r\n\x1a\n" or parts[b"IHDR"] != size.to_bytes(4, "big") * 2 + bytes([8, colour, 0, 0, 0]):
             return None
         step = {2: 3, 3: 1, 6: 4}[colour]
         palette, clear, width = parts.get(b"PLTE", b""), parts.get(b"tRNS", b""), size * step
-        raw, line, out = zlib.decompressobj().decompress(parts[b"IDAT"], size * (width + 1)), bytes(width), [0] * (n * n * 4)
+        stream, whole = zlib.decompressobj(), size * (width + 1)
+        raw, line, out = stream.decompress(parts[b"IDAT"], whole + 1), bytes(width), [0] * (n * n * 4)
+        if len(raw) != whole or not stream.eof:
+            return None
         for y in range(size):
             kind, *new = raw[y * (width + 1):(y + 1) * (width + 1)]
             for x in range(width):

@@ -134,12 +134,13 @@ for name in ("link", "link-to-nothing", "link-to-folder", "folder", "pipe"):
     assert ran.returncode == 1 and "is not an ordinary file" in ran.stderr and not list(top.glob("seen.*")), f"{name}: {ran}"
     assert (os.lstat(out), target.exists()) == before and (name != "link" or target.read_text() == "theirs\n"), name
 
-# What a killed build left is cleared by the next one, and only that.
-top = tree("after-a-kill")
-(top / "out/.app.flatpak.unchecked-abcdef").mkdir()
-(top / "out/.other.flatpak.unchecked-abcdef").mkdir()
+# A build deletes no folder that it did not make, whatever its name.
+top = tree("folders-of-others")
+kept = top / "out/.app.flatpak.unchecked-backup"
+kept.mkdir()
+(kept / "notes").write_text("theirs\n")
 env = {**os.environ, "PATH": f"{top / 'bin'}:{os.environ['PATH']}", "KY_BRAND": "ky", "OUT": str(top / "out/app.flatpak"), "SEEN": str(top / "seen"), "FAIL": "", "WAIT": ""}
 subprocess.run(["bash", top / "packaging/flatpak/build.sh", top / "out/app.flatpak"], env=env, check=True, capture_output=True)
-assert {p.name for p in (top / "out").iterdir()} == {"app.flatpak", ".other.flatpak.unchecked-abcdef"}
+assert {p.name for p in (top / "out").iterdir()} == {"app.flatpak", kept.name} and (kept / "notes").read_text() == "theirs\n"
 shutil.rmtree(work)
 print(f"ok: nothing is left after {len(cases)} kinds of failure, {len(pairs)} second builds and 5 odd files change nothing")

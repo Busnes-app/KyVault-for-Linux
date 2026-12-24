@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,17 @@ APPS = {"krotri": ("com.krotri.vault", "krotri.com", "krotri-vault", "Krotri Vau
 # What appstream 1.2.0 ("new", in org.flatpak.Builder 1.4.12) and 1.0.2 ("old", in Ubuntu 24.04) made of our icons.
 SHOP = {(b, n, v): (ROOT / f"tests/shop-icons/{b}-{n}-{v}.png").read_bytes()
         for b in APPS for n, v in ((64, "new"), (64, "old"), (128, "new"))}
+
+
+def short_stream(png):
+    """The same PNG without the end of its compressed pixels, and with right lengths and checksums."""
+    out, at = png[:8], 8
+    while at < len(png):
+        length, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
+        data = png[at + 8:at + 8 + length - (4 if kind == b"IDAT" else 0)]
+        out += len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+        at += length + 12
+    return out
 
 
 def shop(i, name, brand, more=""):
@@ -244,7 +256,11 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
             right["header"]]} if h else {})}, (f"its shop icon {n}: not our icon",)) for n, h in (
                 ("64x64", "icon-64"), ("64x64@2", None), ("128x128", "icon-128"), ("128x128@2", None))),
         *(("a shop icon that is none", with_file(f"files/share/app-info/icons/flatpak/64x64@2/{i}.png", png), ("its shop icon 64x64@2: no picture",))
-          for png in (b"x", b"", SHOP[brand, 128, "new"][:900], b"x" + SHOP[brand, 128, "new"][1:])),
+          for png in (b"x", b"", SHOP[brand, 128, "new"][:900], b"x" + SHOP[brand, 128, "new"][1:],
+                      SHOP[brand, 128, "new"][:-12],  # no end
+                      SHOP[brand, 128, "new"] + b"x",
+                      SHOP[brand, 128, "new"][:-13] + bytes([SHOP[brand, 128, "new"][-13] ^ 1]) + SHOP[brand, 128, "new"][-12:],  # a wrong checksum
+                      short_stream(SHOP[brand, 128, "new"]))),
         *(("another licence", with_file(f"files/share/licenses/{i}/{p}", b"words"), ("its licences",))
           for p in ("LICENSE", *(f"third-party/{p.name}" for p in (ROOT / "LICENSES").iterdir()))),
         # Broken in a way that Python could stumble over: still a refusal, in words.
