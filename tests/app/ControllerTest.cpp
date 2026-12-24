@@ -130,6 +130,48 @@ private Q_SLOTS:
         QTest::qWait(1500);
         QCOMPARE(r.vault.phase(), u"locked"_s);
     }
+    // A master password counts for the page it was given for. The client sends which one that is.
+    void aPasswordForAClosedPageOpensNothing()
+    {
+        Rig r;
+        QJSEngine js;
+        QJSEngine::setObjectOwnership(&r.vault, QJSEngine::CppOwnership);
+        const QJSValue seen = js.evaluate(u"var got = []; (function(reply) { got.push(reply.ok ? 'ok' : reply.code) })"_s);
+        const auto got = [&] { return js.evaluate(u"got.join()"_s).toString(); };
+        js.globalObject().setProperty(u"vault"_s, js.newQObject(&r.vault));
+        r.demo();
+        r.vault.filter(u"all"_s, {}, u"Project board"_s);
+        const QVariantMap item{{u"id"_s, idOf(r.vault, u"login"_s)}};
+        const auto closed = [&] { return r.vault.get(u"edit_form"_s, item).value(u"code"_s) == u"reprompt"_s; };
+        const auto verify = [&](const QString& password) { r.vault.run(u"verify"_s, {{u"id"_s, item.value(u"id"_s)}, {u"password"_s, password}}, seen); };
+        QVERIFY(closed());
+        // The page closes while the check waits or runs.
+        verify(u"demo"_s);
+        r.vault.get(u"close_item"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!got().isEmpty(), 20000);
+        QVERIFY(closed());
+        // The next page is known at once, without a new status in between.
+        r.vault.get(u"close_item"_s);
+        verify(u"demo"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(got().endsWith(u",ok"_s), 20000);
+        QVERIFY(!closed());
+        r.vault.get(u"close_item"_s);
+        QVERIFY(closed());
+        verify(u"wrong"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(got().endsWith(u",wrong_password"_s), 20000);
+        QVERIFY(closed());
+        // The same after a lock, and for the next account.
+        for (const bool leave : {false, true}) {
+            leave ? r.vault.run(u"sign_out"_s, {}) : r.vault.lock();
+            leave ? r.vault.run(u"start_demo"_s, {}) : r.vault.run(u"unlock"_s, {{u"password"_s, u"demo"_s}});
+            QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+            r.vault.filter(u"all"_s, {}, u"Project board"_s);
+            const QVariantMap again{{u"id"_s, idOf(r.vault, u"login"_s)}, {u"password"_s, u"demo"_s}};
+            QCOMPARE(r.vault.get(u"edit_form"_s, again).value(u"code"_s), u"reprompt"_s);
+            r.vault.run(u"verify"_s, again, seen);
+            QTRY_VERIFY_WITH_TIMEOUT(r.vault.get(u"edit_form"_s, again).value(u"ok"_s).toBool(), 20000);
+        }
+    }
     void rowsCarryNoSecrets()
     {
         Rig r;
