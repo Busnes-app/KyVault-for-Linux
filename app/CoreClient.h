@@ -52,5 +52,6 @@ private:
     KvCore* m_core = nullptr;
     std::optional<Reply> m_refusal;
     QJsonValue m_epoch; // of the last status read
+    QJsonValue m_page; // the same, and moved on by each `close_item`
     QThreadPool m_pool;
 };

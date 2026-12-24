@@ -81,6 +81,8 @@ QByteArray CoreClient::input(QJsonObject params) const
 {
     if (!params.contains(QLatin1String("at")))
         params.insert(QStringLiteral("at"), m_epoch);
+    if (!params.contains(QLatin1String("page")))
+        params.insert(QStringLiteral("page"), m_page);
     return QJsonDocument(params).toJson(QJsonDocument::Compact);
 }
 
@@ -102,6 +104,8 @@ CoreClient::Reply CoreClient::callSync(const char* method, QJsonObject params)
     Reply r = exec(method, in);
     if (qstrcmp(method, "status") == 0)
         m_epoch = r.value.toObject().value(QLatin1String("epoch"));
+    if (qstrcmp(method, "status") == 0 || qstrcmp(method, "close_item") == 0)
+        m_page = r.value.toObject().value(QLatin1String("page"));
     return r;
 }
 
