@@ -70,9 +70,12 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             keyNavigationEnabled: true
             activeFocusOnTab: true
-            ScrollBar.vertical: ScrollBar { }
-            property bool resting: true // at the top, where a new message is seen
-            onContentYChanged: resting = atYBeginning
+            // Until the person moves away from the top, a new message comes into view. A new layout moves the
+            // position as well, so only their own input counts.
+            property bool resting: true
+            onMovementEnded: resting = atYBeginning
+            ScrollBar.vertical: ScrollBar { onPressedChanged: if (!pressed) list.resting = list.atYBeginning }
+            Keys.onPressed: event => { resting = false; event.accepted = false }
             Keys.onReturnPressed: if (currentItem) root.opened(currentItem.itemId)
             // In the list, so that on a low screen they scroll away and never leave the items without room.
             header: Item {
