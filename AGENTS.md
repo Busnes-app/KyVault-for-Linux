@@ -8,7 +8,7 @@ Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen s
 - `core/`: Rust library with no UI. Sign-in, sync, crypto through the Bitwarden SDK, lock state, offline copy.
   Its only door is the JSON C interface in `src/ffi.rs`, mirrored by `app/kyvault_core.h`.
 - `app/`: C++ glue and `qml/`. `VaultController` is the single object QML talks to.
-- `packaging/app-id.json`: each app's ID and program name. `packaging/brand/`: verbatim ky-ui files and `brand.cmake`.
+- `packaging/app-id.json`: each app's ID, program name and the store's words on signing in. `packaging/brand/`: verbatim ky-ui files and `brand.cmake`.
   `packaging/flatpak/`: icons and the templates of manifest and metadata.
 - `tests/`: Qt tests. `core/tests/`: core tests and vectors. `docs/PARITY.md`: what exists against Android.
 
@@ -24,10 +24,16 @@ Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen s
   program, desktop, icon and D-Bus names, keyring service, settings, data, cache and licence folders are made from it
   (`KY_APP_ID`, `setIdentity`, `dataFolder`). Only tests write an ID out, to pin it: an ID is permanent once its app is
   released. Neither app opens, changes or deletes anything of the other, and there is no migration between them.
-- **A package goes out only after `scripts/check-bundle.py`** passed on the finished file; `build.sh` runs it and deletes one
-  that fails. It reads what the program was built as (`kIdentity` in `app/main.cpp`, `BUILD` in `core/src/ffi.rs`) and compares
-  every permission with the manifest. A new permission needs nothing but its line there, unless it is of a new kind.
-  Nothing in a package may hold the other app's ID.
+- **A package goes out only after `scripts/check-bundle.py`** passed on the finished file. `build.sh` builds under another name
+  and renames after the check, so after a failure nothing is at the output path. The check has the list of every file we
+  make and refuses one more or less, links included. Launcher, bus service, store entry and icons are compared whole with
+  what `manifest.py` makes of the templates; so is what shops and flatpak read from the head of the file. It reads what the
+  program was built as (`kIdentity` in `app/main.cpp`, `BUILD` in `core/src/ffi.rs`) and compares every permission with the
+  manifest. A new file in the package needs a line in the check; a new permission only one in the manifest, unless it is of
+  a new kind. Nothing in a package may hold the other app's ID.
+- **What that check proves:** the file is ours by its own statements and holds what we expect. It is there against mistakes,
+  not against somebody who wants to deceive it. It does not run the program, so it says nothing about how that behaves, and
+  a string that is split or compressed is not found. How both programs behave is what `scripts/test-keyring.sh` tests.
 - **Brand.** No visible Bitwarden or Vaultwarden name. Theme values come only from `packaging/brand`.
 - **Krotri sign-in.** Krotri Account comes first on the Krotri sign-in screen. Hosted sign-in on Linux has no approved
   design, so the screen says so and offers the demo. Do not add a loopback or custom-scheme route.
@@ -120,10 +126,11 @@ Everything runs in `org.kde.Sdk//6.11` with `org.freedesktop.Sdk.Extension.rust-
 scripts/sdk.sh scripts/check.sh core     # licence guard, clippy, every core test that needs no server
 scripts/sdk.sh scripts/check.sh app      # builds and tests both brands; or name one: krotri, ky
 scripts/test-keyring.sh <cache>/build-krotri <cache>/build-ky   # outside the SDK: the real keyring code on a private
-                                         # bus, then both programs side by side
+                                         # bus, then both programs side by side; CI does it with the builds of its app jobs
 KY_BRAND=ky|krotri KYVAULT_SERVER_BIN=... scripts/sdk.sh scripts/test-server.sh   # real server, disposable data; krotri over https
 packaging/flatpak/build.sh               # offline bundle build, runs the app tests again, checks the finished bundle
-tests/wrong-bundle.sh krotri|ky <its bundle> <the other's>   # a real bundle with the other app's program must be refused
+tests/wrong-bundle.sh krotri|ky <its bundle> <the other's>   # a real bundle with a second or longer launcher, or with the
+                                         # other app's program, must be refused
 ```
 
 After changing `core/Cargo.lock`, run `scripts/cargo-sources.py` and `scripts/licences.py`. A new font, icon or library
