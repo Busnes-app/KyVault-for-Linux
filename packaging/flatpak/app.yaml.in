@@ -59,6 +59,7 @@ modules:
       - {type: dir, path: ../../core, dest: core, skip: [target]}
       - {type: dir, path: ../../LICENSES, dest: LICENSES}
       - {type: dir, path: ../../packaging, dest: packaging}
+      - {type: file, path: ../../scripts/check-bundle.py, dest: scripts}
       - {type: file, path: ../../scripts/licences.py, dest: scripts}
       - {type: file, path: ../../scripts/manifest.py, dest: scripts}
       - {type: dir, path: ../../tests, dest: tests}

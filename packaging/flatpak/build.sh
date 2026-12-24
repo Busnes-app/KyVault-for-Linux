@@ -27,5 +27,5 @@ mkdir -p "$(dirname "$out")" "$work"
 "${builder[@]}" --user --force-clean --disable-rofiles-fuse --jobs=6 --state-dir="$work/state" \
   --repo="$work/repo" "$work/$brand" "$manifest"
 flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "$out" "$id" stable
-python3 scripts/check-bundle.py "$brand" "$work/$brand" "$out" || { rm -f "$out"; exit 1; }
+python3 scripts/check-bundle.py "$brand" "$out" || { rm -f "$out"; exit 1; }
 sha256sum "$out"

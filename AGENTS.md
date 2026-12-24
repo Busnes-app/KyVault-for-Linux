@@ -24,6 +24,10 @@ Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen s
   program, desktop, icon and D-Bus names, keyring service, settings, data, cache and licence folders are made from it
   (`KY_APP_ID`, `setIdentity`, `dataFolder`). Only tests write an ID out, to pin it: an ID is permanent once its app is
   released. Neither app opens, changes or deletes anything of the other, and there is no migration between them.
+- **A package goes out only after `scripts/check-bundle.py`** passed on the finished file; `build.sh` runs it and deletes one
+  that fails. It reads what the program was built as (`kIdentity` in `app/main.cpp`, `BUILD` in `core/src/ffi.rs`) and compares
+  every permission with the manifest. A new permission needs nothing but its line there, unless it is of a new kind.
+  Nothing in a package may hold the other app's ID.
 - **Brand.** No visible Bitwarden or Vaultwarden name. Theme values come only from `packaging/brand`.
 - **Krotri sign-in.** Krotri Account comes first on the Krotri sign-in screen. Hosted sign-in on Linux has no approved
   design, so the screen says so and offers the demo. Do not add a loopback or custom-scheme route.
@@ -118,7 +122,8 @@ scripts/sdk.sh scripts/check.sh app      # builds and tests both brands; or name
 scripts/test-keyring.sh <cache>/build-krotri <cache>/build-ky   # outside the SDK: the real keyring code on a private
                                          # bus, then both programs side by side
 KY_BRAND=ky|krotri KYVAULT_SERVER_BIN=... scripts/sdk.sh scripts/test-server.sh   # real server, disposable data; krotri over https
-packaging/flatpak/build.sh               # offline bundle build, runs the app tests again, checks the bundle's ID and name
+packaging/flatpak/build.sh               # offline bundle build, runs the app tests again, checks the finished bundle
+tests/wrong-bundle.sh krotri|ky <its bundle> <the other's>   # a real bundle with the other app's program must be refused
 ```
 
 After changing `core/Cargo.lock`, run `scripts/cargo-sources.py` and `scripts/licences.py`. A new font, icon or library
