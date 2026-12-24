@@ -758,9 +758,10 @@ impl Engine {
         let revision = data::parse_revision(&revision)?;
         let raw = http.api(&mut session, Method::GET, SYNC, None).await?;
         let data = data::parse_sync(raw, revision)?;
-        // Two answers about the same password must agree. The first decided what was sent.
+        // Two answers about the same password must agree. The first decided what was sent, and the second
+        // comes only after it.
         if data.unlock.kdf != kdf {
-            return Err(Error::Kdf);
+            return Err(Error::KdfContradiction);
         }
         session.user_id = data.user_id.clone();
         let client = unlock_client(&data, password).await?;

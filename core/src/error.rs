@@ -34,10 +34,12 @@ pub enum Error {
     Superseded,
     /// The item changed or left since the form was opened. Nothing was sent.
     Conflict,
-    /// The server's settings for the master password are above the limits, or contradict themselves.
-    Kdf,
-    /// They are below what the SDK derives a key with.
-    KdfTooLow,
+    /// The server's Argon2id settings for the master password are missing or outside `data`'s limits.
+    KdfArgon2id,
+    /// The same for PBKDF2.
+    KdfPbkdf2,
+    /// The settings that came with the vault are not those the sign-in was made with.
+    KdfContradiction,
     /// The server serves this account to newer apps only.
     AppTooOld,
     /// The answer was larger than any this app needs.
@@ -93,8 +95,9 @@ impl Error {
             Error::KrotriAddress => "krotri_address",
             Error::Superseded => "superseded",
             Error::Conflict => "conflict",
-            Error::Kdf => "kdf",
-            Error::KdfTooLow => "kdf_too_low",
+            Error::KdfArgon2id => "kdf_argon2id",
+            Error::KdfPbkdf2 => "kdf_pbkdf2",
+            Error::KdfContradiction => "kdf_contradiction",
             Error::AppTooOld => "app_too_old",
             Error::TooLarge => "too_large",
             Error::AccountRemoved => "account_removed",
