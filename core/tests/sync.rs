@@ -1424,23 +1424,93 @@ async fn every_second_step_is_asked_for_and_sent_as_the_protocol_wants() {
     }
 }
 
+/// Settings that no key is made with, and the code that names their kind.
+fn outside_the_limits() -> Vec<(Value, Error)> {
+    let pbkdf2 = |n: Value| (json!({ "kdfType": 0, "iterations": n }), Error::KdfPbkdf2);
+    let argon2 = |i: Value, m: Value, p: Value| {
+        let v = json!({ "kdfType": 1, "iterations": i, "memory": m, "parallelism": p });
+        (v, Error::KdfArgon2id)
+    };
+    vec![
+        pbkdf2(json!(4999)),
+        pbkdf2(json!(2_000_001)),
+        pbkdf2(json!((1_u64 << 32) + 600_000)),
+        pbkdf2(json!(0)),
+        pbkdf2(Value::Null),
+        argon2(json!(1), json!(64), json!(4)),
+        argon2(json!(3), json!(1025), json!(4)),
+        argon2(json!(3), json!((1_u64 << 32) + 64), json!(4)),
+        argon2(json!(3), json!(64), json!(0)),
+        argon2(json!(3), Value::Null, json!(4)),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_outside_the_limits_stop_a_sign_in_before_the_password_is_used() {
+    let (data, _) = demo::create().await.expect("sample data");
+    let s = server(&data);
+    let e = Engine::open(&dir("kdf")).expect("opens");
+    for (kdf, no) in outside_the_limits() {
+        for method in ["sign_in", "send_email_code"] {
+            s.set(|w| {
+                w.kdf = kdf.clone();
+                w.log.clear();
+            });
+            assert_eq!(e.go(method, s.login()).await, Err(no.clone()), "{kdf}");
+            // The question about the settings, and nothing else: the server has no attempt to count.
+            assert_eq!((s.count("/prelogin"), s.count("/")), (1, 1), "{kdf}");
+        }
+    }
+    assert_eq!(e.status()["phase"], "signed_out");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_answers_about_the_password_must_agree() {
     let (data, _) = demo::create().await.expect("sample data");
     let s = server(&data);
-    let e = Engine::open(&dir("kdf")).expect("opens");
+    let e = Engine::open(&dir("kdf-two")).expect("opens");
     s.set(|w| w.kdf["iterations"] = json!(6000));
-    assert_eq!(e.go("sign_in", s.login()).await, Err(Error::Kdf));
-    // Out of the limits: nothing derived from the password is sent.
-    for (iterations, no) in [(4999, Error::KdfTooLow), (2_000_001, Error::Kdf)] {
-        s.set(|w| {
-            w.kdf["iterations"] = json!(iterations);
+    assert_eq!(
+        e.go("sign_in", s.login()).await,
+        Err(Error::KdfContradiction)
+    );
+    assert_eq!(e.status()["phase"], "signed_out");
+    // The second answer comes with the vault, so the sign-in was sent. No text may deny it.
+    assert_eq!(s.count("/connect/token"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_outside_the_limits_at_a_sync_change_nothing() {
+    let (s, e, d) = signed_in("kdf-sync").await;
+    let session = || e.take_session().is_some();
+    session();
+    let list = e.go("list", json!({})).await.expect("lists");
+    let copy = std::fs::read(cache::path(&d)).expect("a copy");
+    for (kdf, no) in outside_the_limits() {
+        s.change(|w| {
+            w.sync["userDecryption"]["masterPasswordUnlock"]["kdf"] = kdf.clone();
             w.log.clear();
         });
-        assert_eq!(e.go("sign_in", s.login()).await, Err(no));
-        assert_eq!((s.count("/connect/token"), s.count("/prelogin")), (0, 1));
+        assert_eq!(sync(&e).await, Err(no), "{kdf}");
+        let st = e.status();
+        assert_eq!(
+            (&st["phase"], &st["ended"]),
+            (&json!("unlocked"), &json!(false))
+        );
+        assert_eq!(e.go("list", json!({})).await.expect("lists"), list);
+        // Two questions, and no sign-in, renewal or change.
+        assert_eq!((s.count("GET /api/"), s.count("/")), (2, 2), "{kdf}");
+        assert!(!session(), "the keyring hears of nothing");
     }
-    assert_eq!(e.status()["phase"], "signed_out");
+    assert_eq!(std::fs::read(cache::path(&d)).expect("a copy"), copy);
+    e.go("lock", Value::Null).await.expect("locks");
+    e.go("unlock", password()).await.expect("still opens");
+    // Corrected in the web vault: the next sync goes on.
+    s.change(|w| {
+        w.sync["userDecryption"]["masterPasswordUnlock"]["kdf"] =
+            json!({ "kdfType": 0, "iterations": 5000 });
+    });
+    sync(&e).await.expect("syncs");
 }
 
 #[tokio::test(flavor = "multi_thread")]

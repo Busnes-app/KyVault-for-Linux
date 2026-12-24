@@ -259,7 +259,43 @@ private Q_SLOTS:
         QVERIFY(text(u"collections_unsure"_s).startsWith(u"The item was saved, but perhaps"_s));
         QVERIFY(text(u"unsure"_s).contains(u"may have been made or not"_s));
         QCOMPARE(text(u"app_too_old"_s), u"This version of the app is too old for your account. Update it."_s);
-        QVERIFY(text(u"kdf_too_low"_s).contains(u"web vault"_s));
+        // Agreed with Vault for Android, word for word. No advice that the web vault does not offer.
+        const QString choose = u"This app can't open an account with these encryption key settings. In the web vault, open Settings, Security, Keys and choose "_s;
+        QCOMPARE(text(u"kdf_argon2id"_s), choose + u"16 to 1024 MB of memory, 2 to 10 iterations and a parallelism of 1 to 16."_s);
+        QCOMPARE(text(u"kdf_pbkdf2"_s), choose + u"600,000 to 2,000,000 iterations."_s);
+        // The sign-in was sent before this can be noticed, and nothing has to be changed.
+        const QString two = text(u"kdf_contradiction"_s);
+        QVERIFY(two.contains(u"two different answers"_s) && two.contains(u"not signed in"_s));
+        QVERIFY(!two.contains(u"nothing"_s) && !two.contains(u"web vault"_s));
+    }
+    // Nobody asked for most syncs, and none works before the settings are changed: so it stays to be read.
+    void settingsThatStopEverySyncStayOnTheScreen()
+    {
+        Rig r;
+        r.demo();
+        QSignalSpy toasts(&r.vault, &VaultController::toast);
+        CoreClient::Reply no, fine;
+        for (const QString& code : {u"kdf_argon2id"_s, u"kdf_pbkdf2"_s}) {
+            for (const bool asked : {false, true}) {
+                no.error = code;
+                r.vault.synced(no, asked);
+                QCOMPARE(r.vault.syncProblem(), r.vault.errorText(no));
+                QVERIFY(r.vault.syncProblem().startsWith(u"This app can't open an account"_s));
+                QCOMPARE(r.vault.phase(), u"unlocked"_s);
+            }
+        }
+        QCOMPARE(toasts.count(), 0);
+        no.error = u"offline"_s;
+        r.vault.synced(no, false);
+        QVERIFY(r.vault.offline() && !r.vault.syncProblem().isEmpty());
+        r.vault.synced(fine, true);
+        QVERIFY(!r.vault.offline() && r.vault.syncProblem().isEmpty());
+        QCOMPARE(toasts.count(), 1);
+        no.error = u"kdf_pbkdf2"_s;
+        r.vault.synced(no, false);
+        r.vault.run(u"sign_out"_s, {});
+        QCOMPARE(r.vault.phase(), u"signed_out"_s);
+        QVERIFY(r.vault.syncProblem().isEmpty()); // it was about that account
     }
     void aKeyringThatNeverAnswersHoldsNothingUp()
     {

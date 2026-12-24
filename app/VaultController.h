@@ -36,6 +36,7 @@ class VaultController : public QObject
     Q_PROPERTY(bool memoryOnly READ memoryOnly NOTIFY statusChanged)
     Q_PROPERTY(bool offline READ offline NOTIFY statusChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
+    Q_PROPERTY(QString syncProblem READ syncProblem NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap sections READ sections NOTIFY contentsChanged)
     Q_PROPERTY(ItemModel* items READ items CONSTANT)
     Q_PROPERTY(int lockMinutes READ lockMinutes WRITE setLockMinutes NOTIFY settingsChanged)
@@ -65,6 +66,7 @@ public:
     bool memoryOnly() const { return m_memoryOnly && !demo() && phase() != QLatin1String("signed_out"); }
     bool offline() const { return m_offline; }
     bool syncing() const { return m_syncing; }
+    QString syncProblem() const { return m_syncProblem; }
     QVariantMap sections() const { return m_sections; }
     ItemModel* items() { return &m_items; }
     int lockMinutes() const;
@@ -81,6 +83,8 @@ public:
     void giveUp();
     // What the app says about a refusal.
     QString errorText(const CoreClient::Reply& r) const;
+    // What a sync came back with. `asked`: the person started it and hears of the result.
+    void synced(const CoreClient::Reply& r, bool asked);
     void setKeyringDeadline(std::chrono::milliseconds time) { m_keyring.setDeadline(time); }
     Q_INVOKABLE void continueWithoutKeyring();
 
@@ -137,4 +141,5 @@ private:
     bool m_dropped = false;
     bool m_offline = false;
     bool m_syncing = false;
+    QString m_syncProblem; // what keeps every sync from working until the person changes it
 };

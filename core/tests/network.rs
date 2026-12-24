@@ -611,29 +611,45 @@ fn key_derivation_settings_have_limits() {
         matches!(pbkdf2(600_000), Ok(Kdf::PBKDF2 { iterations }) if iterations.get() == 600_000)
     );
     for bad in [
+        pbkdf2(0),
+        pbkdf2(4_999),
         pbkdf2(2_000_001),
+        // What is left of it in 32 bits would be allowed.
+        pbkdf2((1 << 32) + 600_000),
         pbkdf2(u64::MAX),
+        data::parse_kdf(&json!({ "kdfType": 0 })),
+        data::parse_kdf(&json!({ "kdf": 0, "kdfIterations": null })),
+        data::parse_kdf(&json!({ "kdfType": 0, "iterations": -600_000 })),
+    ] {
+        assert_eq!(bad.err(), Some(Error::KdfPbkdf2));
+    }
+    // KyVault's server accepts the first two. The SDK derives nothing with them.
+    for bad in [
+        argon2(1, 64, 4),
+        argon2(3, 15, 4),
+        argon2(0, 64, 4),
+        argon2(3, 0, 4),
+        argon2(3, 64, 0),
         argon2(11, 64, 4),
         argon2(3, 1025, 4),
         argon2(3, 64, 17),
-        argon2(1, 1025, 4),
+        argon2((1 << 32) + 3, 64, 4),
+        argon2(3, (1 << 32) + 64, 4),
+        argon2(3, 64, (1 << 32) + 4),
+        data::parse_kdf(&json!({ "kdfType": 1, "memory": 64, "parallelism": 4 })),
+        data::parse_kdf(&json!({ "kdfType": 1, "iterations": 3, "parallelism": 4 })),
+        data::parse_kdf(&json!({ "kdf": 1, "kdfIterations": 3, "kdfMemory": 64 })),
     ] {
-        assert_eq!(bad.err(), Some(Error::Kdf));
+        assert_eq!(bad.err(), Some(Error::KdfArgon2id));
     }
-    // KyVault's server accepts the third and the fourth. The SDK derives nothing with them.
-    for low in [
-        pbkdf2(0),
-        pbkdf2(4_999),
-        argon2(1, 64, 4),
-        argon2(3, 15, 4),
-        argon2(3, 64, 0),
-    ] {
-        assert_eq!(low.err(), Some(Error::KdfTooLow));
+    // Without a kind that this app knows there is nothing to advise.
+    for bad in [json!({}), json!({ "kdfType": 2, "iterations": 600_000 })] {
+        assert_eq!(data::parse_kdf(&bad).err(), Some(Error::NotAVault));
     }
     // The same rule for the settings that come with the vault.
     let mut sync = sync_answer();
     sync["userDecryption"]["masterPasswordUnlock"]["kdf"]["iterations"] = json!(4_999);
-    assert_eq!(data::parse_sync(sync, 1).err(), Some(Error::KdfTooLow));
+    assert_eq!(data::parse_sync(sync, 1).err(), Some(Error::KdfPbkdf2));
 }
 
 /// A certificate authority and a certificate it signed, made for this run only.

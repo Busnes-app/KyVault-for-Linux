@@ -186,8 +186,10 @@ QString VaultController::errorText(const CoreClient::Reply& r) const
         {QStringLiteral("reprompt"), ki18n("Enter your master password to see this item.")},
         {QStringLiteral("krotri_address"), ki18n("That address belongs to Krotri. Go back and use Krotri Account. Never type your Krotri password here.")},
         {QStringLiteral("conflict"), ki18n("This item changed in the meantime, so nothing was done. Look at it again first.")},
-        {QStringLiteral("kdf"), ki18n("The server's settings for your master password do not fit together, or are higher than this app accepts.")},
-        {QStringLiteral("kdf_too_low"), ki18n("The server's settings for your master password are too low for this app. Raise them in the web vault: at least 5000 rounds of PBKDF2, or 2 rounds and 16 MiB of Argon2id.")},
+        // The first two word for word as in Vault for Android.
+        {QStringLiteral("kdf_argon2id"), ki18n("This app can't open an account with these encryption key settings. In the web vault, open Settings, Security, Keys and choose 16 to 1024 MB of memory, 2 to 10 iterations and a parallelism of 1 to 16.")},
+        {QStringLiteral("kdf_pbkdf2"), ki18n("This app can't open an account with these encryption key settings. In the web vault, open Settings, Security, Keys and choose 600,000 to 2,000,000 iterations.")},
+        {QStringLiteral("kdf_contradiction"), ki18n("The server gave two different answers about your master password's settings, so you were not signed in. Try again.")},
         {QStringLiteral("too_large"), ki18n("The server's answer was too large.")},
         {QStringLiteral("account_removed"), ki18n("The server says that this account no longer exists.")},
         {QStringLiteral("account_disabled"), ki18n("The server says that this account is switched off. Ask the person who runs it.")},
@@ -249,6 +251,7 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
             m_settings->setValue(kServerKey, p.value(QLatin1String("server")).toString());
             m_settings->setValue(kEmailKey, p.value(QLatin1String("email")).toString().trimmed());
             m_offline = false;
+            m_syncProblem.clear();
             m_dropped = false;
             Q_EMIT settingsChanged();
         }
@@ -290,8 +293,10 @@ void VaultController::forget(bool signedOut)
     m_filter.clear();
     m_syncing = false;
     m_clipboard.clearAll();
-    if (signedOut)
+    if (signedOut) {
         m_offline = false;
+        m_syncProblem.clear();
+    }
 }
 
 void VaultController::storeSession()
@@ -380,15 +385,28 @@ void VaultController::sync(bool force)
     m_syncing = true;
     Q_EMIT statusChanged();
     m_core.call("sync", {{QStringLiteral("force"), force}}, [this, force, visit = m_visit](const CoreClient::Reply& r) {
-        if (visit == m_visit) {
-            m_syncing = false;
-            m_offline = r.error == QLatin1String("offline") || r.error == QLatin1String("tls");
-        }
         storeSession();
-        refresh();
-        if (force && visit == m_visit)
-            Q_EMIT toast(r.ok() ? i18n("Vault is up to date") : errorText(r));
+        if (visit == m_visit)
+            synced(r, force);
+        else
+            refresh();
     });
+}
+
+void VaultController::synced(const CoreClient::Reply& r, bool asked)
+{
+    m_syncing = false;
+    m_offline = r.error == QLatin1String("offline") || r.error == QLatin1String("tls");
+    // No sync works before the person changed something, so this stays on the screen, also when nobody asked.
+    const bool settings = r.error.startsWith(QLatin1String("kdf_"));
+    if (settings)
+        m_syncProblem = errorText(r);
+    else if (r.ok())
+        m_syncProblem.clear();
+    const int visit = m_visit;
+    refresh();
+    if (asked && !settings && visit == m_visit)
+        Q_EMIT toast(r.ok() ? i18n("Vault is up to date") : errorText(r));
 }
 
 void VaultController::copyField(const QString& id, const QString& field)

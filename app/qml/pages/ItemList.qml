@@ -60,19 +60,6 @@ Item {
             KvIcon { name: "search"; x: 12; anchors.verticalCenter: parent.verticalCenter }
             KvIconButton { visible: search.text !== ""; anchors.right: parent.right; iconName: "x"; text: i18n("Clear search"); onClicked: search.clear() }
         }
-        Column {
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            spacing: 8
-            bottomPadding: 8
-            Banner { text: Vault.demo ? i18n("Demo with sample data. Nothing is saved.") : "" }
-            Banner { text: Vault.offline ? i18n("Offline. Showing the copy from %1.", Vault.syncedAt.toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""; kind: "warning" }
-            Banner { text: Vault.memoryOnly ? i18n("The desktop keyring is missing or does not answer, so you will need to sign in again after closing the app.") : ""; kind: "warning" }
-            Banner { objectName: "copyFailed"; text: Vault.copyFailed ? i18n("Your vault could not be stored for offline use. The disk may be full or read-only.") : ""; kind: "warning" }
-            Banner { text: Vault.unreadable > 0 ? i18np("%1 item cannot be read by this version.", "%1 items cannot be read by this version.", Vault.unreadable) : ""; kind: "warning" }
-            Banner { objectName: "unreadablePlaces"; text: Vault.unreadablePlaces > 0 ? i18np("%1 folder, collection or organisation cannot be read by this version.", "%1 folders, collections or organisations cannot be read by this version.", Vault.unreadablePlaces) : ""; kind: "warning" }
-        }
         ListView {
             id: list
             objectName: "itemList"
@@ -84,7 +71,29 @@ Item {
             keyNavigationEnabled: true
             activeFocusOnTab: true
             ScrollBar.vertical: ScrollBar { }
+            property bool resting: true // at the top, where a new message is seen
+            onContentYChanged: resting = atYBeginning
             Keys.onReturnPressed: if (currentItem) root.opened(currentItem.itemId)
+            // In the list, so that on a low screen they scroll away and never leave the items without room.
+            header: Item {
+                width: list.width
+                height: said.implicitHeight
+                onHeightChanged: if (list.resting) Qt.callLater(list.positionViewAtBeginning)
+                Column {
+                    id: said
+                    x: 16
+                    width: parent.width - 32
+                    spacing: 8
+                    bottomPadding: 8
+                    Banner { text: Vault.demo ? i18n("Demo with sample data. Nothing is saved.") : "" }
+                    Banner { text: Vault.offline ? i18n("Offline. Showing the copy from %1.", Vault.syncedAt.toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""; kind: "warning" }
+                    Banner { text: Vault.memoryOnly ? i18n("The desktop keyring is missing or does not answer, so you will need to sign in again after closing the app.") : ""; kind: "warning" }
+                    Banner { objectName: "syncProblem"; text: Vault.syncProblem; kind: "warning" }
+                    Banner { objectName: "copyFailed"; text: Vault.copyFailed ? i18n("Your vault could not be stored for offline use. The disk may be full or read-only.") : ""; kind: "warning" }
+                    Banner { text: Vault.unreadable > 0 ? i18np("%1 item cannot be read by this version.", "%1 items cannot be read by this version.", Vault.unreadable) : ""; kind: "warning" }
+                    Banner { objectName: "unreadablePlaces"; text: Vault.unreadablePlaces > 0 ? i18np("%1 folder, collection or organisation cannot be read by this version.", "%1 folders, collections or organisations cannot be read by this version.", Vault.unreadablePlaces) : ""; kind: "warning" }
+                }
+            }
             delegate: ItemDelegate {
                 id: row
                 required property int index

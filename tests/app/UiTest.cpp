@@ -112,6 +112,26 @@ private Q_SLOTS:
         show(r, u"dropped"_s, u"dropped"_s, {});
         r.vault.run(u"start_demo"_s, {});
         QTRY_COMPARE_WITH_TIMEOUT(r.vault.phase(), u"unlocked"_s, 20000);
+        for (const QString& code : {u"kdf_argon2id"_s, u"kdf_pbkdf2"_s}) {
+            CoreClient::Reply no;
+            no.error = code;
+            r.vault.synced(no, false);
+            show(r, u"syncProblem"_s, code, {r.vault.errorText(no)});
+            // On a phone held sideways too: the message is seen first, and there is room for the items.
+            r.size(720, 360);
+            auto* list = r.find(u"itemList"_s);
+            QTRY_VERIFY(r.find(u"syncProblem"_s)->mapToItem(list, QPointF()).y() >= 0);
+            QVERIFY(list->height() >= 150);
+            // Somebody further down is not taken away from there.
+            const double down = list->property("contentY").toDouble() + 200;
+            list->setProperty("contentY", down);
+            r.vault.synced({}, false);
+            QTest::qWait(100);
+            QVERIFY(list->property("contentY").toDouble() > list->property("originY").toDouble() + 20);
+            QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+        }
+        r.vault.synced({}, false);
+        QTRY_VERIFY(!r.find(u"syncProblem"_s));
         r.open(u"Home Wi-Fi"_s);
         auto* shell = qvariant_cast<QQuickItem*>(r.find(u"view"_s)->property("item"));
         const QString words = u"The item was saved. Its collections were not changed."_s;

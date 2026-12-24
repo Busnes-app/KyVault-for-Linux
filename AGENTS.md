@@ -59,7 +59,8 @@ Flatpak, `com.krotri.vault` and `com.kysecurity.vault`, and serves both screen s
   answer counts as failed after 30 seconds and the next one goes on; one that is made after all is overwritten by the
   newest. The entry's name has the data folder in it, so two folders never share one.
 - **What a server sends has limits.** Every answer is read through `Http::send` with a size limit. Password settings
-  go through `data::parse_kdf`, before anything is derived. What does not parse or open is counted and shown, missing
+  go through `data::parse_kdf`, before anything is derived. A refusal names the kind (`kdf_argon2id`, `kdf_pbkdf2`), missing
+  numbers included; its text is agreed with Vault for Android, and after a sync it stays (`syncProblem`). What does not parse or open is counted and shown, missing
   lists refuse the sync. `keys.rs` keeps the SDK's strict decryption on: without it a broken field looks empty and is
   saved that way. A server's own text is never shown or logged: known refusals get a code in `net::known_error`.
 - **Sync.** Only the server's own revision number says what is new. An unlock checks that the vault it opened is still
