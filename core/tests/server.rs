@@ -418,7 +418,7 @@ async fn write_sync_offline_and_resume(a: Account) {
         .expect("folder");
     let forms = [
         json!({ "type": "login", "name": "Site", "folderId": f["id"], "login": { "username": "u", "password": "first",
-            "totp": "JBSWY3DPEHPK3PXP", "uris": ["https://site.example"] }, "fields": [{ "name": "pin", "value": "99", "type": 1 }] }),
+            "totp": "JBSWY3DPEHPK3PXP", "uris": [{ "uri": "https://site.example", "match": 3 }] }, "fields": [{ "name": "pin", "value": "99", "type": 1 }] }),
         json!({ "type": "card", "name": "Card", "card": { "number": "4111111111111111", "code": "123", "brand": "Visa" } }),
         json!({ "type": "identity", "name": "Me", "identity": { "firstName": "Sam", "ssn": "000-00-0000" } }),
         json!({ "type": "note", "name": "Note", "notes": "hello" }),
