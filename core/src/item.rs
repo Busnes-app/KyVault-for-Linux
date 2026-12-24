@@ -164,7 +164,7 @@ pub fn search_text(v: &CipherView, granted: bool) -> String {
         v.name,
         summary(v)["subtitle"].as_str().unwrap_or_default()
     );
-    if v.reprompt == CipherRepromptType::Password && !granted {
+    if asks_first(v) && !granted {
         return t.to_lowercase();
     }
     for u in v
@@ -211,7 +211,7 @@ pub fn detail(v: &CipherView, granted: bool) -> Value {
     m.insert("editable".into(), json!(v.edit && v.deleted_date.is_none()));
     m.insert("viewPassword".into(), json!(v.view_password));
     m.insert("base".into(), json!(base(v)));
-    let closed = v.reprompt == CipherRepromptType::Password && !granted;
+    let closed = asks_first(v) && !granted;
     m.insert("needsReprompt".into(), json!(closed));
     if closed {
         return d;
@@ -287,9 +287,35 @@ pub fn detail(v: &CipherView, granted: bool) -> Value {
     d
 }
 
+/// The item asks for the master password before it shows more than its list row.
+fn asks_first(v: &CipherView) -> bool {
+    v.reprompt == CipherRepromptType::Password
+}
+
+/// An item whose secrets may be handed out: it does not ask for the master password, or that was given.
+/// `secret` and `form` take nothing else, so no caller can forget to ask.
+pub struct Granted<'a>(&'a CipherView);
+
+impl<'a> Granted<'a> {
+    pub fn new(v: &'a CipherView, given: bool) -> Result<Self> {
+        if asks_first(v) && !given {
+            return Err(Error::Reprompt);
+        }
+        Ok(Self(v))
+    }
+}
+
+impl std::ops::Deref for Granted<'_> {
+    type Target = CipherView;
+
+    fn deref(&self) -> &CipherView {
+        self.0
+    }
+}
+
 /// One secret by name: `password`, `number`, `code`, an identity field, `privateKey`,
 /// `field:<index>` or `history:<index>`.
-pub fn secret(v: &CipherView, name: &str) -> Result<String> {
+pub fn secret(v: &Granted, name: &str) -> Result<String> {
     if matches!(name, "password" | "totp")
         || name.starts_with("history:")
         || name.starts_with("field:")
@@ -338,7 +364,7 @@ pub fn secret(v: &CipherView, name: &str) -> Result<String> {
 ///
 /// What the form cannot change goes with the entry it belongs to: the match rule of an address and the
 /// target of a linked field. So nothing has to be found again by its text.
-pub fn form(v: &CipherView) -> Result<Value> {
+pub fn form(v: &Granted) -> Result<Value> {
     if !v.view_password {
         return Err(Error::ReadOnly);
     }
