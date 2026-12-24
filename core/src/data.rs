@@ -66,54 +66,37 @@ pub const ARGON2_ITERATIONS: RangeInclusive<u32> = 2..=10;
 pub const ARGON2_MEMORY: RangeInclusive<u32> = 16..=1_024;
 pub const ARGON2_PARALLELISM: RangeInclusive<u32> = 1..=16;
 
-fn within_limits(kdf: Kdf) -> Result<Kdf> {
-    let all = match &kdf {
-        Kdf::PBKDF2 { iterations } => vec![(iterations.get(), PBKDF2_ITERATIONS)],
-        Kdf::Argon2id {
-            iterations,
-            memory,
-            parallelism,
-        } => vec![
-            (iterations.get(), ARGON2_ITERATIONS),
-            (memory.get(), ARGON2_MEMORY),
-            (parallelism.get(), ARGON2_PARALLELISM),
-        ],
-    };
-    if all.iter().any(|(n, limits)| n > limits.end()) {
-        return Err(Error::Kdf);
-    }
-    if all.iter().any(|(n, limits)| n < limits.start()) {
-        return Err(Error::KdfTooLow);
-    }
-    Ok(kdf)
-}
-
-/// The only way settings from a server get in, at sign-in and at every sync.
+/// The only way settings from a server get in, at sign-in and at every sync. A number that is missing, or
+/// too large for any type, is as far outside the limits as any other.
 pub fn parse_kdf(v: &Value) -> Result<Kdf> {
-    let bad = || Error::NotAVault;
-    // A number that does not fit is out of the limits, not missing.
-    let num = |names: &[&str]| {
+    let num = |names: &[&str], limits: RangeInclusive<u32>| {
         let n = names
             .iter()
-            .find_map(|n| v.get(n).and_then(Value::as_u64))
-            .ok_or_else(bad)?;
-        let n = u32::try_from(n).map_err(|_| Error::Kdf)?;
-        NonZeroU32::new(n).ok_or(Error::KdfTooLow)
+            .find_map(|n| v.get(n).and_then(Value::as_u64))?;
+        let n = u32::try_from(n).ok().filter(|n| limits.contains(n))?;
+        NonZeroU32::new(n)
+    };
+    let iterations = |limits| num(&["iterations", "kdfIterations", "Iterations"], limits);
+    let argon2id = || {
+        Some(Kdf::Argon2id {
+            iterations: iterations(ARGON2_ITERATIONS)?,
+            memory: num(&["memory", "kdfMemory", "Memory"], ARGON2_MEMORY)?,
+            parallelism: num(
+                &["parallelism", "kdfParallelism", "Parallelism"],
+                ARGON2_PARALLELISM,
+            )?,
+        })
     };
     let kind = ["kdfType", "kdf", "KdfType"]
         .iter()
-        .find_map(|n| v.get(n).and_then(Value::as_u64))
-        .ok_or_else(bad)?;
-    let iterations = num(&["iterations", "kdfIterations", "Iterations"])?;
-    within_limits(match kind {
-        0 => Kdf::PBKDF2 { iterations },
-        1 => Kdf::Argon2id {
-            iterations,
-            memory: num(&["memory", "kdfMemory", "Memory"])?,
-            parallelism: num(&["parallelism", "kdfParallelism", "Parallelism"])?,
-        },
-        _ => return Err(bad()),
-    })
+        .find_map(|n| v.get(n).and_then(Value::as_u64));
+    match kind {
+        Some(0) => iterations(PBKDF2_ITERATIONS)
+            .map(|iterations| Kdf::PBKDF2 { iterations })
+            .ok_or(Error::KdfPbkdf2),
+        Some(1) => argon2id().ok_or(Error::KdfArgon2id),
+        _ => Err(Error::NotAVault),
+    }
 }
 
 /// The answer to `accounts/revision-date`. A negative number is not a time: it means that the
