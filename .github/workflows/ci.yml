@@ -1,0 +1,27 @@
+# Everything runs inside org.kde.Sdk//6.11, the same toolchain as the shipped Flatpak. No job needs a secret,
+# so a pull request from a fork gets the same checks.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request: # no branch filter: a stacked pull request, whose base is another branch, is checked too
+  merge_group:
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  KY_CACHE: ${{ github.workspace }}/.ci-cache
+jobs:
+  core:
+    name: Core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-setup.sh
+      - run: scripts/sdk.sh scripts/check.sh core
