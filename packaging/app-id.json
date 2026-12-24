@@ -1,4 +1,12 @@
 {
-  "ky": {"id": "com.kysecurity.vault", "executable": "kyvault"},
-  "krotri": {"id": "com.krotri.vault", "executable": "krotri-vault"}
+  "ky": {
+    "id": "com.kysecurity.vault",
+    "executable": "kyvault",
+    "signIn": "Sign in to a vault server that you or your organisation runs."
+  },
+  "krotri": {
+    "id": "com.krotri.vault",
+    "executable": "krotri-vault",
+    "signIn": "Signing in to a Krotri Account from Linux is not available yet. You can use a self-hosted server that works with this app, or open a demo vault with sample data."
+  }
 }
