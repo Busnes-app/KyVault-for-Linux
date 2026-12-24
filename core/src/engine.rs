@@ -459,8 +459,8 @@ impl Engine {
                 Ok(json!({ "value": item::secret(v, s(&p, "field"))? }))
             }),
             "edit_form" => self.with_granted(&p, |v| {
-                if v.edit && v.view_password && v.deleted_date.is_none() {
-                    Ok(item::form(v))
+                if v.edit && v.deleted_date.is_none() {
+                    item::form(v)
                 } else {
                     Err(Error::ReadOnly)
                 }

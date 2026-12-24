@@ -126,9 +126,8 @@ async fn detail_never_contains_secrets() {
             .await
             .expect("detail")
             .to_string();
-        for s in secrets {
-            // Sample data from `demo.rs`, so the message may name it.
-            assert!(!d.contains(s), "{name} leaks {s}");
+        for (n, s) in secrets.into_iter().enumerate() {
+            assert!(!d.contains(s), "{name} leaks its secret number {n}");
         }
     }
     let id = id_of(&e, "Example Shop").await;

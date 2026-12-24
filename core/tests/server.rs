@@ -14,8 +14,7 @@ use common::{Go, answers, copied};
 use kyvault_core::{engine::Engine, error::Error};
 use serde_json::{Value, json};
 
-// Of accounts that these tests make on a throwaway server on this computer. Messages of failed tests may
-// show their answers.
+// Of accounts that these tests make on a throwaway server on this computer.
 const PASSWORD: &str = "correct horse battery staple";
 /// What the helper's own requests say. Servers from 1.38 on refuse a sign-in without it.
 const VERSION: &str = "2026.11.0";
@@ -133,7 +132,7 @@ fn login(a: &Account) -> Value {
 
 async fn token(a: &Account) -> String {
     let (status, r) = password_login(a).await;
-    assert_eq!(status, 200, "{r}");
+    assert_eq!(status, 200, "signing in");
     r["access_token"].as_str().expect("token").to_owned()
 }
 
@@ -326,7 +325,7 @@ async fn an_account_with_v2_keys_does_all_of_it() {
         (VERSION, "8", true),
     ] {
         let (status, r) = password_login_as(&a, version, device).await;
-        assert_eq!(status == 200, serves, "{version} {device}: {}", r["error"]);
+        assert_eq!(status == 200, serves, "{version} {device}");
         if !serves {
             assert_eq!(r["error"], "invalid_client_version");
         }
@@ -419,7 +418,7 @@ async fn write_sync_offline_and_resume(a: Account) {
         .expect("folder");
     let forms = [
         json!({ "type": "login", "name": "Site", "folderId": f["id"], "login": { "username": "u", "password": "first",
-            "totp": "JBSWY3DPEHPK3PXP", "uris": ["https://site.example"] }, "fields": [{ "name": "pin", "value": "99", "type": 1 }] }),
+            "totp": "JBSWY3DPEHPK3PXP", "uris": [{ "uri": "https://site.example", "match": 3 }] }, "fields": [{ "name": "pin", "value": "99", "type": 1 }] }),
         json!({ "type": "card", "name": "Card", "card": { "number": "4111111111111111", "code": "123", "brand": "Visa" } }),
         json!({ "type": "identity", "name": "Me", "identity": { "firstName": "Sam", "ssn": "000-00-0000" } }),
         json!({ "type": "note", "name": "Note", "notes": "hello" }),

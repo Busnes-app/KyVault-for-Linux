@@ -207,6 +207,7 @@ pub fn base(v: &CipherView) -> String {
 pub fn detail(v: &CipherView, granted: bool) -> Value {
     let mut d = summary(v);
     let m = d.as_object_mut().expect("summary is an object");
+    // May be changed or deleted. The form needs `viewPassword` as well.
     m.insert("editable".into(), json!(v.edit && v.deleted_date.is_none()));
     m.insert("viewPassword".into(), json!(v.view_password));
     m.insert("base".into(), json!(base(v)));
@@ -332,8 +333,15 @@ pub fn secret(v: &CipherView, name: &str) -> Result<String> {
     value.filter(|s| !s.is_empty()).ok_or(Error::NotFound)
 }
 
-/// The full editable form, secrets included. Only handed out for an editor the user opened.
-pub fn form(v: &CipherView) -> Value {
+/// The full editable form, secrets included. Only handed out for an editor the user opened, and never for
+/// an item whose password this member may use but not see: the form would show it.
+///
+/// What the form cannot change goes with the entry it belongs to: the match rule of an address and the
+/// target of a linked field. So nothing has to be found again by its text.
+pub fn form(v: &CipherView) -> Result<Value> {
+    if !v.view_password {
+        return Err(Error::ReadOnly);
+    }
     let mut f = json!({
         "id": v.id.map(|i| i.to_string()),
         "base": base(v),
@@ -347,7 +355,7 @@ pub fn form(v: &CipherView) -> Value {
         "collectionIds": v.collection_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "fields": v.fields.iter().flatten().map(|f| json!({
             "name": f.name.as_deref().unwrap_or_default(), "value": f.value.as_deref().unwrap_or_default(),
-            "type": f.r#type as u8 })).collect::<Vec<_>>(),
+            "type": f.r#type as u8, "linkedId": f.linked_id })).collect::<Vec<_>>(),
     });
     let m = f.as_object_mut().expect("form is an object");
     if let Some(l) = &v.login {
@@ -355,7 +363,8 @@ pub fn form(v: &CipherView) -> Value {
             "username": l.username.as_deref().unwrap_or_default(),
             "password": l.password.as_deref().unwrap_or_default(),
             "totp": l.totp.as_deref().unwrap_or_default(),
-            "uris": l.uris.iter().flatten().map(|u| u.uri.clone().unwrap_or_default()).collect::<Vec<_>>(),
+            "uris": l.uris.iter().flatten().map(|u| json!({
+                "uri": u.uri.as_deref().unwrap_or_default(), "match": u.r#match })).collect::<Vec<_>>(),
         }));
     }
     if let Some(mut c) = v.card.clone() {
@@ -393,7 +402,7 @@ pub fn form(v: &CipherView) -> Value {
         }
         m.insert("identity".into(), Value::Object(o));
     }
-    f
+    Ok(f)
 }
 
 pub fn blank(kind: &str, now: DateTime<Utc>) -> Result<CipherView> {
@@ -477,9 +486,13 @@ pub fn blank(kind: &str, now: DateTime<Utc>) -> Result<CipherView> {
     })
 }
 
-/// Applies an edited form to an item. Anything the form does not mention (passkeys, match rules,
-/// attachments, linked fields' targets) is kept.
+/// Applies an edited form to an item. Anything the form does not mention (passkeys, attachments) is kept.
+/// Addresses and fields are taken as the form has them, with their match rules and targets. One that cannot
+/// be read is an error: leaving it or its rule out would change the item in silence.
 pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
+    if !v.view_password {
+        return Err(Error::ReadOnly);
+    }
     let text = |v: &Value, n: &str| v.get(n).and_then(Value::as_str).map(str::to_owned);
     let some = |s: String| Some(s).filter(|s| !s.is_empty());
     if let Some(name) = text(f, "name") {
@@ -548,21 +561,21 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
             }
         }
         if let Some(uris) = n.get("uris").and_then(Value::as_array) {
-            let old = l.uris.take().unwrap_or_default();
-            let new: Vec<LoginUriView> = uris
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|u| !u.is_empty())
-                .map(|u| LoginUriView {
-                    uri: Some(u.to_owned()),
-                    r#match: old
-                        .iter()
-                        .find(|o| o.uri.as_deref() == Some(u))
-                        .and_then(|o| o.r#match),
-                    uri_checksum: None,
-                })
-                .collect();
+            let bad = || Error::Invalid("uri");
+            let mut new = vec![];
+            for u in uris {
+                let uri = text(u, "uri").ok_or_else(bad)?.trim().to_owned();
+                // `null` is the account's default rule.
+                let rule = u.get("match").cloned().ok_or_else(bad)?;
+                let r#match = serde_json::from_value(rule).map_err(|_| bad())?;
+                if !uri.is_empty() {
+                    new.push(LoginUriView {
+                        uri: Some(uri),
+                        r#match,
+                        uri_checksum: None,
+                    });
+                }
+            }
             l.uris = Some(new).filter(|n| !n.is_empty());
         }
     }
@@ -584,33 +597,28 @@ pub fn apply(v: &mut CipherView, f: &Value, now: DateTime<Utc>) -> Result<()> {
         }
     }
     if let Some(fields) = f.get("fields").and_then(Value::as_array) {
-        let old = v.fields.take().unwrap_or_default();
-        let new: Vec<FieldView> = fields
-            .iter()
-            .filter_map(|n| {
-                let name = text(n, "name").unwrap_or_default();
-                let value = text(n, "value").unwrap_or_default();
-                let kind = n
-                    .get("type")
-                    .and_then(Value::as_u64)
-                    .and_then(|t| u8::try_from(t).ok())?;
-                let r#type = FieldType::try_from(kind).ok()?;
-                let linked_id = old
-                    .iter()
-                    .find(|o| {
-                        o.r#type == FieldType::Linked
-                            && r#type == FieldType::Linked
-                            && o.name.as_deref().unwrap_or_default() == name
-                    })
-                    .and_then(|o| o.linked_id);
-                (!name.is_empty() || !value.is_empty()).then(|| FieldView {
+        let bad = || Error::Invalid("field");
+        let mut new = vec![];
+        for n in fields {
+            let name = text(n, "name").unwrap_or_default();
+            let value = text(n, "value").unwrap_or_default();
+            let kind = (n.get("type").and_then(Value::as_u64)).and_then(|t| u8::try_from(t).ok());
+            let r#type = FieldType::try_from(kind.ok_or_else(bad)?).map_err(|_| bad())?;
+            let linked = n.get("linkedId").cloned().unwrap_or_default();
+            let linked_id = serde_json::from_value(linked).map_err(|_| bad())?;
+            // A linked field without its target would point nowhere.
+            if (r#type == FieldType::Linked) != Option::is_some(&linked_id) {
+                return Err(bad());
+            }
+            if !name.is_empty() || !value.is_empty() || r#type == FieldType::Linked {
+                new.push(FieldView {
                     name: some(name),
                     value: some(value),
                     r#type,
                     linked_id,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         v.fields = Some(new).filter(|n| !n.is_empty());
     }
     Ok(())

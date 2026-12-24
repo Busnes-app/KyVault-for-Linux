@@ -111,18 +111,19 @@ pub async fn create() -> Result<(VaultData, Client)> {
         .map_err(int)? as Vec<Collection>;
 
     let (home, work) = (&folder_ids[0], &folder_ids[1]);
+    let address = |uri: &str| json!({ "uri": uri, "match": null });
     let samples = [
         json!({ "type": "login", "name": "Example Mail", "favorite": true, "folderId": home,
             "login": { "username": "robin@example.com", "password": "sample-Harbour-41-lantern",
-                       "totp": "JBSWY3DPEHPK3PXP", "uris": ["https://mail.example.com"] } }),
+                       "totp": "JBSWY3DPEHPK3PXP", "uris": [address("https://mail.example.com")] } }),
         json!({ "type": "login", "name": "Example Shop", "folderId": home,
             "login": { "username": "robin@example.com", "password": "sample-Meadow-77-copper",
-                       "uris": ["https://shop.example.com"] },
+                       "uris": [address("https://shop.example.com")] },
             "fields": [{ "name": "Customer number", "value": "000-1234", "type": 0 },
                        { "name": "Security answer", "value": "sample answer", "type": 1 }] }),
         json!({ "type": "login", "name": "Project board", "folderId": work, "reprompt": true,
             "login": { "username": "robin", "password": "sample-Willow-19-anchor",
-                       "uris": ["https://board.example.org"] } }),
+                       "uris": [address("https://board.example.org")] } }),
         json!({ "type": "card", "name": "Sample card",
             "card": { "cardholderName": "Robin Sample", "brand": "Visa", "number": "4111111111111111",
                       "expMonth": "4", "expYear": "2030", "code": "123" } }),
