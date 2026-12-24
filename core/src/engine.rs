@@ -71,6 +71,8 @@ struct Open {
 struct State {
     /// Moves with every lock and sign-out: an answer from before must not open anything.
     epoch: u64,
+    /// Moves whenever a page closes: a master password given for a page from before grants nothing.
+    page: u64,
     /// Moves with every sign-out: an answer from before belongs to another account and is dropped.
     account: u64,
     demo: bool,
@@ -139,6 +141,15 @@ impl State {
     fn in_time(&self, p: &Value) -> Result<u64> {
         match p.get("at").and_then(Value::as_u64) {
             Some(at) if at == self.epoch => Ok(at),
+            _ => Err(Error::Superseded),
+        }
+    }
+
+    /// The page a master password was given for. Like `in_time`: a check that waited for a worker while
+    /// its page closed is refused, and so is one that does not say its page.
+    fn on_page(&self, p: &Value) -> Result<u64> {
+        match p.get("page").and_then(Value::as_u64) {
+            Some(page) if page == self.page => Ok(page),
             _ => Err(Error::Superseded),
         }
     }
@@ -468,10 +479,12 @@ impl Engine {
             "totp" => self.with_granted(&p, totp),
             "verify" => self.verify(&p).await,
             "close_item" => {
-                if let Some(o) = self.state().open.as_mut() {
+                let mut st = self.state();
+                st.page += 1;
+                if let Some(o) = st.open.as_mut() {
                     o.granted.clear();
                 }
-                Ok(Value::Null)
+                Ok(json!({ "page": st.page }))
             }
             "save" => Box::pin(self.save(p)).await,
             "set_favorite" => Box::pin(self.set_favorite(&p)).await,
@@ -510,6 +523,7 @@ impl Engine {
             "settling": self.keys_in_use() > 0 && st.open.is_none(),
             "stored": st.persist,
             "epoch": st.epoch,
+            "page": st.page,
             "account": st.account,
         })
     }
@@ -783,6 +797,7 @@ impl Engine {
         // A new account number, so that nothing still running for the old session counts.
         *st = State {
             epoch,
+            page: st.page,
             account: st.account + 1,
             server,
             cache_key: Some(session.cache_key.clone()),
@@ -888,6 +903,7 @@ impl Engine {
             self.close(&mut st);
             *st = State {
                 epoch: st.epoch,
+                page: st.page,
                 account: st.account + 1,
                 ..State::default()
             };
@@ -1136,10 +1152,11 @@ impl Engine {
     }
 
     async fn verify(&self, p: &Value) -> Result<Value> {
-        let (epoch, unlock, _hold) = {
+        let (epoch, page, unlock, _hold) = {
             let st = self.state();
             (
                 st.in_time(p)?,
+                st.on_page(p)?,
                 st.data.as_ref().ok_or(Error::Locked)?.unlock.clone(),
                 self.hold(&st),
             )
@@ -1148,7 +1165,8 @@ impl Engine {
             .and_then(|k| k.decrypt_user_key(unlock.master_key_wrapped_user_key))
             .map_err(|_| Error::WrongPassword)?;
         let mut st = self.state();
-        if st.epoch != epoch {
+        // The key took its time: the vault may be locked by now, or the page closed.
+        if (st.epoch, st.page) != (epoch, page) {
             return Err(Error::Superseded);
         }
         st.open
@@ -1280,13 +1298,20 @@ impl Engine {
                 let id = all
                     .filter(|c| sent.iter().any(|n| has_name(c, n)))
                     .find_map(|c| c.id);
-                o.views
-                    .iter()
-                    .find(|v| id.is_some() && v.id == id)
-                    .map(|v| (id.map(|i| i.to_string()), item::base(v)))
+                (o.views.iter().find(|v| id.is_some() && v.id == id)).map(|v| {
+                    let owner = v.organization_id.map(|i| i.to_string()).unwrap_or_default();
+                    let kind = item::summary(v)["type"].clone();
+                    (id.map(|i| i.to_string()), item::base(v), owner, kind)
+                })
             };
             // One of them did arrive, so this is a change to that item.
-            if let Some((id, base)) = arrived {
+            if let Some((id, base, owner, kind)) = arrived {
+                // An item keeps its owner and its kind. With another one in the form, a text meant for
+                // this person alone would go to an organisation, or be left out.
+                let form = p.get("form").ok_or(Error::Invalid("form"))?;
+                if s(form, "organizationId") != owner || s(form, "type") != kind {
+                    return Err(Error::Conflict);
+                }
                 p["form"]["id"] = json!(id);
                 p["form"]["base"] = json!(base);
             }

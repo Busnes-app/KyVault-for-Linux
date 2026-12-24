@@ -237,6 +237,62 @@ async fn a_lock_during_unlock_wins() {
     assert_eq!(e.status()["phase"], "locked");
 }
 
+/// The key takes its time, and the page can close meanwhile. Then the password was given for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_given_for_a_closed_page_grants_nothing() {
+    let e = std::sync::Arc::new(demo_engine("page").await);
+    let id = id_of(&e, "Project board").await;
+    let secret = json!({ "id": id, "field": "password" });
+    let verify = json!({ "id": id, "password": demo::PASSWORD });
+    let mut closed_in_time = 0;
+    for _ in 0..500 {
+        let checking = tokio::spawn({
+            let (e, verify) = (e.clone(), verify.clone());
+            async move { e.go("verify", verify).await }
+        });
+        while e.keys_in_use() == 0 && !checking.is_finished() {
+            std::hint::spin_loop();
+        }
+        e.go("close_item", Value::Null).await.expect("closes");
+        // Whoever was first: after the page closed, nothing of it is left open.
+        let got = checking.await.expect("ends");
+        assert_eq!(e.go("secret", secret.clone()).await, Err(Error::Reprompt));
+        match got {
+            Ok(_) => {}
+            Err(no) => {
+                assert_eq!(no, Error::Superseded);
+                closed_in_time += 1;
+            }
+        }
+        if closed_in_time == 5 {
+            break;
+        }
+    }
+    assert_eq!(closed_in_time, 5, "the page never closed during a check");
+
+    // Given before the page closed, but run after it, because it had to wait for a worker.
+    for close in [1, 2] {
+        let mut waited = verify.clone();
+        waited["page"] = e.status()["page"].clone();
+        for _ in 0..close {
+            e.go("close_item", Value::Null).await.expect("closes");
+        }
+        assert_eq!(e.go("verify", waited).await, Err(Error::Superseded));
+        assert_eq!(e.go("secret", secret.clone()).await, Err(Error::Reprompt));
+    }
+    // Without its page it is refused as well, and a page that is open works.
+    let at = e.status()["epoch"].clone();
+    let bare = json!({ "id": id, "password": demo::PASSWORD, "at": at });
+    assert_eq!(e.call("verify", bare).await, Err(Error::Superseded));
+    let page = e.go("close_item", Value::Null).await.expect("closes");
+    assert_eq!(page["page"], e.status()["page"]);
+    e.go("verify", verify).await.expect("verifies");
+    assert!(e.go("secret", secret).await.is_ok());
+    // A sign-out does not start the pages over.
+    e.go("sign_out", Value::Null).await.expect("leaves");
+    assert_eq!(e.status()["page"], page["page"]);
+}
+
 #[tokio::test]
 async fn a_command_given_before_a_lock_does_not_run_after_it() {
     let e = demo_engine("late").await;
