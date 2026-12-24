@@ -6,6 +6,7 @@
 #include "LockWatcher.h"
 #include "SecretStore.h"
 
+#include <QHash>
 #include <QJSValue>
 #include <QObject>
 #include <QSettings>
@@ -134,6 +135,8 @@ private:
     QVariantMap m_filter;
     QString m_dataDir;
     QString m_deviceId;
+    QHash<quint64, QJSValue> m_waiting; // who gets the answer to a running command
+    quint64 m_turn = 0;
     int m_visit = 0; // moves when the vault locks or the account ends; replies from before are not shown
     bool m_starting = true;
     bool m_memoryOnly = false;

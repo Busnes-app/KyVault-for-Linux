@@ -8,6 +8,8 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QJSEngine>
+#include <QPointer>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -119,6 +121,46 @@ private Q_SLOTS:
         signOut ? r.vault.run(u"sign_out"_s, {}) : r.vault.lock(); // before the reply can arrive
         QTest::qWait(500);
         QCOMPARE(js.evaluate(u"n"_s).toInt(), 1);
+    }
+    // The callback can hold everything that was typed into the page, and the answer can take a minute.
+    void aLockDropsWhatWaitsForAnAnswer_data()
+    {
+        lateRepliesAreNotShown_data();
+    }
+    void aLockDropsWhatWaitsForAnAnswer()
+    {
+        QFETCH(bool, signOut);
+        Rig r;
+        QJSEngine js;
+        r.demo();
+        const QPointer<QObject> typed = new QObject;
+        {
+            const QJSValue hold = js.evaluate(u"(function(typed) { return function(reply) { return typed } })"_s);
+            r.vault.run(u"save_folder"_s, {{u"name"_s, u"Slow"_s}}, hold.call({js.newQObject(typed)}));
+        }
+        const auto held = [&] {
+            js.collectGarbage();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            return !typed.isNull();
+        };
+        QVERIFY(held()); // the answer is not read before the event loop runs
+        signOut ? r.vault.run(u"sign_out"_s, {}) : r.vault.lock();
+        QVERIFY(!held());
+    }
+    // What was typed is for the core alone. A handler that keeps it keeps it until the answer comes.
+    void noHandlerKeepsWhatWasTyped()
+    {
+        QFile f(QStringLiteral(KY_BRAND_DIR "/../../app/VaultController.cpp"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString source = QString::fromUtf8(f.readAll());
+        static const QRegularExpression calls(u"m_core\\.call\\([^;]*?\\[([^\\]]*)\\]\\s*\\("_s);
+        static const QRegularExpression typed(u"[=&]\\s*(,|$)|\\b(p|params|callback)\\b"_s);
+        int seen = 0;
+        for (auto it = calls.globalMatch(source); it.hasNext(); ++seen) {
+            const QString captures = it.next().captured(1);
+            QVERIFY2(!captures.contains(typed), qPrintable(captures));
+        }
+        QCOMPARE(seen, source.count(u"m_core.call("_s));
     }
     void lockWinsOverARunningUnlock()
     {

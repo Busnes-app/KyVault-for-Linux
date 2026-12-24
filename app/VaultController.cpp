@@ -246,10 +246,16 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
     if (method == QLatin1String("sign_in") || method == QLatin1String("send_email_code"))
         p.insert(QStringLiteral("deviceId"), m_deviceId);
     const bool signIn = method == QLatin1String("sign_in");
-    m_core.call(method.toLatin1(), p, [this, callback, signIn, p, visit = m_visit](const CoreClient::Reply& r) {
+    const QString server = signIn ? p.value(QLatin1String("server")).toString() : QString();
+    const QString email = signIn ? p.value(QLatin1String("email")).toString().trimmed() : QString();
+    const quint64 turn = ++m_turn;
+    m_waiting.insert(turn, callback);
+    // The answer can take a minute, also after a lock. So nothing typed waits here: `p` can hold a password
+    // or a whole item, and so can the callback, which `forget` drops.
+    m_core.call(method.toLatin1(), std::move(p), [this, turn, signIn, server, email](const CoreClient::Reply& r) {
         if (signIn && r.ok()) {
-            m_settings->setValue(kServerKey, p.value(QLatin1String("server")).toString());
-            m_settings->setValue(kEmailKey, p.value(QLatin1String("email")).toString().trimmed());
+            m_settings->setValue(kServerKey, server);
+            m_settings->setValue(kEmailKey, email);
             m_offline = false;
             m_syncProblem.clear();
             m_dropped = false;
@@ -258,9 +264,8 @@ void VaultController::run(const QString& method, const QVariantMap& params, cons
         const QVariantMap map = toMap(r);
         storeSession();
         refresh();
-        // A reply from before a lock or sign-out belongs to a page that is gone.
-        if (visit == m_visit)
-            reply(callback, map);
+        // Gone after a lock or sign-out: the reply belongs to a page that is gone too.
+        reply(m_waiting.take(turn), map);
     });
 }
 
@@ -290,6 +295,7 @@ void VaultController::signOut(const QJSValue& callback)
 void VaultController::forget(bool signedOut)
 {
     ++m_visit;
+    m_waiting.clear();
     m_filter.clear();
     m_syncing = false;
     m_clipboard.clearAll();
