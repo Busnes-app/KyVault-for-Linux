@@ -17,6 +17,11 @@ async fn views() -> Vec<CipherView> {
     out
 }
 
+/// As after the master password was given, for the items that ask for it.
+fn open(v: &CipherView) -> item::Granted<'_> {
+    item::Granted::new(v, true).expect("granted")
+}
+
 #[tokio::test]
 async fn wrong_password_opens_nothing() {
     let (data, _) = demo::create().await.expect("sample data");
@@ -40,7 +45,7 @@ async fn rows_and_details_carry_no_secret() {
             item::search_text(v, true)
         );
         for field in ["password", "number", "code", "passportNumber", "field:1"] {
-            if let Ok(secret) = item::secret(v, field) {
+            if let Ok(secret) = item::secret(&open(v), field) {
                 assert!(
                     !shown.contains(&format!("\"{secret}\"")),
                     "{} shows {field}",
@@ -68,6 +73,11 @@ async fn a_protected_item_shows_only_its_list_row_before_the_password() {
         row[name] = value;
     }
     assert_eq!(item::detail(v, false), row);
+    // Without the password there is nothing that `secret` or `form` would take.
+    assert_eq!(item::Granted::new(v, false).err(), Some(Error::Reprompt));
+    assert!(item::Granted::new(v, true).is_ok());
+    let free = views.iter().find(|v| v.name == "Example Mail");
+    assert!(item::Granted::new(free.expect("one that asks nothing"), false).is_ok());
     // Nor can it be found by anything the row does not show.
     let mut hidden = v.clone();
     hidden.notes = Some("written down".into());
@@ -138,7 +148,7 @@ fn targets(v: &CipherView) -> Value {
 async fn an_edit_keeps_the_rule_of_every_address_and_the_target_of_every_link() {
     let old = full().await;
     let (want, links) = (rules(&old), targets(&old));
-    let form = item::form(&old).expect("form");
+    let form = item::form(&open(&old)).expect("form");
 
     let mut v = old.clone();
     item::apply(&mut v, &form, Utc::now()).expect("applies");
@@ -175,7 +185,7 @@ async fn an_edit_keeps_the_rule_of_every_address_and_the_target_of_every_link() 
 #[tokio::test]
 async fn an_edit_without_a_rule_or_a_target_is_refused() {
     let old = full().await;
-    let form = item::form(&old).expect("form");
+    let form = item::form(&open(&old)).expect("form");
     for bad in [
         json!("https://a.example"),
         json!({ "uri": "https://a.example" }),
@@ -245,9 +255,13 @@ async fn an_item_with_an_unknown_rule_or_target_is_left_alone() {
 async fn a_password_that_may_not_be_seen_is_in_no_form() {
     let mut v = full().await;
     v.view_password = false;
-    assert_eq!(item::form(&v), Err(Error::ReadOnly));
+    assert_eq!(item::form(&open(&v)), Err(Error::ReadOnly));
     for field in ["password", "totp", "field:0", "history:0"] {
-        assert_eq!(item::secret(&v, field), Err(Error::ReadOnly), "{field}");
+        assert_eq!(
+            item::secret(&open(&v), field),
+            Err(Error::ReadOnly),
+            "{field}"
+        );
     }
     let shown = format!(
         "{}{}{}",

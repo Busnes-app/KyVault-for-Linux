@@ -148,8 +148,8 @@ async fn reprompt_items_need_the_master_password() {
     let e = demo_engine("reprompt").await;
     let id = id_of(&e, "Project board").await;
     let p = json!({ "id": id, "field": "password" });
-    for cmd in ["secret", "edit_form"] {
-        assert_eq!(e.go(cmd, p.clone()).await, Err(Error::Reprompt));
+    for cmd in ["secret", "edit_form", "totp"] {
+        assert_eq!(e.go(cmd, p.clone()).await, Err(Error::Reprompt), "{cmd}");
     }
     // Nor does the page show more than the list does.
     let shown = e.go("item", json!({ "id": id })).await.expect("detail");

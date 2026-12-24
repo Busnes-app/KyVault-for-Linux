@@ -46,7 +46,7 @@ use crate::{
     data::{self, VaultData},
     demo,
     error::{Error, Result},
-    item,
+    item::{self, Granted},
     keys::unlock_client,
     net::{self, Http, Refused, Session, TwoFactor},
 };
@@ -1129,14 +1129,9 @@ impl Engine {
     }
 
     /// Like `with_item`, but refuses items that ask for the master password until it was given.
-    fn with_granted<T>(&self, p: &Value, f: impl FnOnce(&CipherView) -> Result<T>) -> Result<T> {
+    fn with_granted<T>(&self, p: &Value, f: impl FnOnce(&Granted) -> Result<T>) -> Result<T> {
         self.with_item(p, |o, v| {
-            if v.reprompt == bitwarden_vault::CipherRepromptType::Password
-                && !o.granted.contains(s(p, "id"))
-            {
-                return Err(Error::Reprompt);
-            }
-            f(v)
+            f(&Granted::new(v, o.granted.contains(s(p, "id")))?)
         })
     }
 
@@ -1311,7 +1306,7 @@ impl Engine {
                     return Err(Error::Conflict);
                 }
                 if v.edit && v.view_password && v.deleted_date.is_none() {
-                    Ok(v.clone())
+                    Ok(CipherView::clone(v))
                 } else {
                     Err(Error::ReadOnly)
                 }
@@ -1729,7 +1724,7 @@ impl Engine {
     }
 }
 
-fn totp(v: &CipherView) -> Result<Value> {
+fn totp(v: &Granted) -> Result<Value> {
     let key = v
         .login
         .as_ref()
