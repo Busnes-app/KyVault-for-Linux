@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=@KY_BRAND_NAME@
+GenericName=Password Manager
+Comment=Keep passwords, cards and notes in an encrypted vault
+Exec=kyvault
+Icon=com.kysecurity.vault
+Categories=Utility;Security;Qt;KDE;
+Keywords=password;passwords;login;vault;totp;2fa;
+StartupNotify=true
+DBusActivatable=false
+SingleMainWindow=true
+X-Purism-FormFactor=Workstation;Mobile;

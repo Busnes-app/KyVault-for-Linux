@@ -2063,6 +2063,77 @@ async fn another_owner_for_an_item_that_arrived_is_a_conflict() {
     }
 }
 
+/// The first request arrived and nobody knows. The second finds that and then fails for certain, which
+/// says nothing about the first: the third still changes what is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_fails_does_not_forget_what_was_sent_before() {
+    let (s, e, _) = signed_in("retry-fails").await;
+    let item = |draft: &str, name: &str| json!({ "form": { "type": "login", "name": name, "draft": draft, "login": {} } });
+    let folder = |draft: &str, name: &str| json!({ "name": name, "draft": draft });
+    type Form<'a> = &'a dyn Fn(&str, &str) -> Value;
+    let kinds: [(&str, &str, &'static str, Form); 2] = [
+        ("save", "ciphers", "PUT /api/ciphers", &item),
+        ("save_folder", "folders", "PUT /api/folders", &folder),
+    ];
+    for (method, list, put, form) in kinds {
+        let fails = [
+            ("offline", 401, Error::Offline),
+            ("too many", 429, Error::TooManyRequests),
+            ("refused", 400, Error::Server(400)),
+        ];
+        for (name, status, error) in fails {
+            let there = s.total(list);
+            s.set(|w| w.lost = Some(" /api/"));
+            let got = e.go(method, form(name, "First")).await;
+            assert_eq!(got, Err(Error::Unsure), "{list}, {name}");
+            assert_eq!(s.total(list), there + 1, "{list}, {name}: it did arrive");
+            s.set(|w| {
+                w.lost = None;
+                // Without a new token nothing was done.
+                w.instead = vec![
+                    (put, status, json!({ "message": "no" })),
+                    ("/token", 503, Value::Null),
+                ];
+            });
+            let got = e.go(method, form(name, "Second")).await;
+            assert_eq!(got, Err(error), "{list}, {name}");
+            s.set(|w| w.instead.clear());
+            e.go(method, form(name, "Third")).await.expect(name);
+            assert_eq!(s.total(list), there + 1, "{list}, {name}: made twice");
+            // Done: the same form means a new one from here on.
+            e.go(method, form(name, "Fourth")).await.expect(name);
+            assert_eq!(s.total(list), there + 2, "{list}, {name}: not forgotten");
+        }
+    }
+}
+
+/// A new item arrived, and the second try changes its text but not its collections. The third still
+/// finds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_item_is_known_until_its_collections_are_changed_too() {
+    let data = with_collections().await;
+    let ids: Vec<Value> = data.collections.iter().map(|c| json!(c.id)).collect();
+    let (s, e, _) = signed_in_with("retry-collections", &data).await;
+    let form = |place: &Value| {
+        json!({ "form": { "type": "login", "name": "New", "draft": "d", "login": {},
+            "organizationId": data.organizations[0].id, "collectionIds": [place] } })
+    };
+    let there = s.total("ciphers");
+    s.set(|w| w.lost = Some(" /api/"));
+    assert_eq!(e.go("save", form(&ids[1])).await, Err(Error::Unsure));
+    s.set(|w| {
+        w.lost = None;
+        w.instead = vec![("/collections_v2", 400, json!({ "message": "no" }))];
+    });
+    let got = e.go("save", form(&ids[2])).await;
+    assert_eq!(got, Err(Error::CollectionsNotChanged));
+    s.set(|w| w.instead.clear());
+    let made = e.go("save", form(&ids[2])).await.expect("saves");
+    assert_eq!(s.total("ciphers"), there + 1, "made twice");
+    let shown = e.go("item", json!({ "id": made["id"] })).await;
+    assert_eq!(shown.expect("item")["collectionIds"], json!([ids[2]]));
+}
+
 /// The answer to a change gets lost: the app looks for what it sent, and nothing is made twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_is_lost_is_looked_for() {

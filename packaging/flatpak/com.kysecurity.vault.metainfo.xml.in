@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A template: packaging/brand/brand.cmake fills in the brand. ctest BrandIdentity validates the result. -->
+<component type="desktop-application">
+  <id>com.kysecurity.vault</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+
+  <name>@KY_BRAND_NAME@</name>
+  <summary>Password vault for Linux desktops and phones</summary>
+
+  <developer id="com.kysecurity">
+    <name>@KY_BRAND_OPERATOR@</name>
+  </developer>
+
+  <description>
+    <p>
+      @KY_BRAND_NAME@ keeps logins, cards, identities and notes in an encrypted vault. Everything is
+      encrypted on your device before it is sent, so the server cannot read it.
+    </p>
+    <p>@KY_BRAND_SIGN_IN@</p>
+    <ul>
+      <li>Search, folders and shared collections</li>
+      <li>Verification codes and a password generator</li>
+      <li>Copied secrets are cleared from the clipboard</li>
+      <li>Locks after a while, when the screen locks and when the computer sleeps</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.kysecurity.vault.desktop</launchable>
+
+  <categories>
+    <category>Utility</category>
+    <category>Security</category>
+  </categories>
+
+  <!-- One package for desktops and phones. -->
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-22">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+
+  <url type="homepage">https://krotri.com</url>
+</component>

@@ -97,7 +97,7 @@ struct State {
     persist: bool,
     /// A change was sent and not confirmed. The next one waits for a whole sync.
     must_sync: bool,
-    /// New items and folders that were sent and not confirmed.
+    /// What forms sent that arrived, or may have, until the whole save has worked.
     drafts: Vec<Draft>,
 }
 
@@ -358,19 +358,26 @@ impl Engine {
         }
     }
 
-    /// Notes that this form was sent once more, or that the answer came and nothing needs finding.
-    fn note_draft(&self, account: u64, form: &str, sent_name: Option<&str>) {
+    /// Notes what this form sent, when it arrived or may have. The names from before stay, whatever came
+    /// of this request: an error here says nothing about those, and any of them may have arrived.
+    fn note_draft<T>(&self, account: u64, form: &str, sent_name: &str, answer: &Result<T>) {
         let mut st = self.state();
         if st.account != account || form.is_empty() {
             return;
         }
-        match sent_name {
-            // The names from before stay: any of them may be the one that arrived.
-            Some(n) => st.drafts.push(Draft {
+        if matches!(answer, Ok(_) | Err(Error::Unsure)) {
+            st.drafts.push(Draft {
                 form: form.into(),
-                sent_name: n.into(),
-            }),
-            None => st.drafts.retain(|d| d.form != form),
+                sent_name: sent_name.into(),
+            });
+        }
+    }
+
+    /// Only once the whole save has worked: until then the form can be sent again.
+    fn forget_draft(&self, account: u64, form: &str) {
+        let mut st = self.state();
+        if st.account == account {
+            st.drafts.retain(|d| d.form != form);
         }
     }
 
@@ -1416,15 +1423,16 @@ impl Engine {
             let saved = self
                 .send(account, call, Some(&body), data::parse_cipher, mine)
                 .await;
-            let unsure = matches!(saved, Err(Error::Unsure));
-            self.note_draft(account, &draft, unsure.then_some(&name));
+            self.note_draft(account, &draft, &name, &saved);
             let saved = saved?;
-            if moved {
-                return self
-                    .move_item(at, saved, old_collections, collections)
-                    .await;
-            }
-            return Ok(json!({ "id": self.store(at, saved).await? }));
+            let done = if moved {
+                self.move_item(at, saved, old_collections, collections)
+                    .await?
+            } else {
+                json!({ "id": self.store(at, saved).await? })
+            };
+            self.forget_draft(account, &draft);
+            return Ok(done);
         }
         // One request, with the collections in it.
         let (path, body) = if shared {
@@ -1442,9 +1450,10 @@ impl Engine {
                 mine,
             )
             .await;
-        let unsure = matches!(made, Err(Error::Unsure));
-        self.note_draft(account, &draft, unsure.then_some(&name));
-        Ok(json!({ "id": self.store(at, made?).await? }))
+        self.note_draft(account, &draft, &name, &made);
+        let id = self.store(at, made?).await?;
+        self.forget_draft(account, &draft);
+        Ok(json!({ "id": id }))
     }
 
     /// The second request for a shared item, after `saved` came back from the first. No server does both
@@ -1675,8 +1684,7 @@ impl Engine {
             let made = self
                 .send(account, call, Some(&body), data::parse_folder, mine)
                 .await;
-            let unsure = matches!(made, Err(Error::Unsure));
-            self.note_draft(account, draft, unsure.then_some(&sent));
+            self.note_draft(account, draft, &sent, &made);
             folder = made?;
         }
         let keys = self.still(at)?;
@@ -1707,6 +1715,7 @@ impl Engine {
             }
         }
         drop(keys);
+        self.forget_draft(account, draft);
         self.write_cache();
         Ok(json!({ "id": fid.map(|i| i.to_string()) }))
     }
