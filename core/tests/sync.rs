@@ -2024,6 +2024,45 @@ fn outage_of_sync() -> Vec<(&'static str, u16, Value)> {
     ]
 }
 
+/// The first try did arrive, and the person changes the owner or the kind before the second. The item that
+/// is there cannot take that, so nothing is sent: least of all a private text into a shared item.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_owner_for_an_item_that_arrived_is_a_conflict() {
+    let data = with_collections().await;
+    let org = json!(data.organizations[0].id);
+    let places = json!([data.collections[0].id]);
+    let form = |draft: &str, owner: &Value, kind: &str, text: &str| {
+        json!({ "form": { "type": kind, "name": "New", "draft": draft, "notes": text,
+            "organizationId": owner, "collectionIds": places, kind: {} } })
+    };
+    let mine = json!("");
+    for (draft, first, then) in [
+        ("shared then mine", (&org, "login"), (&mine, "login")),
+        ("mine then shared", (&mine, "login"), (&org, "login")),
+        ("another kind", (&mine, "login"), (&mine, "card")),
+    ] {
+        let (s, e, _) = signed_in_with(&draft.replace(' ', "-"), &data).await;
+        let items = s.total("ciphers");
+        s.set(|w| w.lost = Some(" /api/"));
+        let got = e.go("save", form(draft, first.0, first.1, "for all")).await;
+        assert_eq!(got, Err(Error::Unsure), "{draft}");
+        assert_eq!(s.total("ciphers"), items + 1, "{draft}: it did arrive");
+        s.set(|w| w.lost = None);
+        let there = s.world.lock().expect("world").sync["ciphers"].clone();
+        let writes = s.writes();
+        let got = e.go("save", form(draft, then.0, then.1, "only mine")).await;
+        assert_eq!(got, Err(Error::Conflict), "{draft}");
+        assert_eq!(s.writes(), writes, "{draft}: something was sent");
+        assert_eq!(s.count("PUT /api/ciphers"), 0, "{draft}");
+        assert_eq!(s.world.lock().expect("world").sync["ciphers"], there);
+        // As it was meant first, it goes on, and there is still one item.
+        e.go("save", form(draft, first.0, first.1, "for all, newer"))
+            .await
+            .expect(draft);
+        assert_eq!(s.total("ciphers"), items + 1, "{draft}: made twice");
+    }
+}
+
 /// The answer to a change gets lost: the app looks for what it sent, and nothing is made twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_is_lost_is_looked_for() {

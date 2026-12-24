@@ -1,4 +1,4 @@
-//! What the app adds to a command: the moment it was given in, the account whose session the keyring took,
+//! What the app adds to a command: the moment it was given in, the page it belongs to, the account whose session the keyring took,
 //! and which version of an item its page shows. A test that is about these uses `Engine::call` or sets them itself.
 
 use std::path::{Path, PathBuf};
@@ -18,6 +18,9 @@ impl Go for Engine {
         let mut p = if p.is_null() { json!({}) } else { p };
         if p.get("at").is_none() {
             p["at"] = self.status()["epoch"].clone();
+        }
+        if method == "verify" && p.get("page").is_none() {
+            p["page"] = self.status()["page"].clone();
         }
         if method == "persist" && p.get("account").is_none() {
             p["account"] = self.status()["account"].clone();
