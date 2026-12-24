@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fails unless a finished bundle is the app it is meant to be: every file in it is one that we make, the launcher and
-everything else that the system reads is word for word ours, the program says that it was built as this app, and it may
-reach only what the manifest allows.
+"""Fails unless a finished bundle is the app it is meant to be. It has exactly the files and links that we make. The
+contents of launcher, bus service, store entry, icons and licences are ours, and so are selected values in the head of the
+file. The program says that it was built as this app, and it may reach only what the manifest allows. The contents of the
+other files are searched for the other app's ID and nothing else.
 
     check-bundle.py krotri|ky <bundle.flatpak> [more bundles]
 
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +39,9 @@ RUNTIME = {
     ("Session Bus Policy", "org.kde.KGlobalSettings"): {"talk"},
 }
 CONTEXT = {"socket": "sockets", "share": "shared", "device": "devices", "filesystem": "filesystems"}
+# The tools scale the icons for shops themselves, each version in its own way. Measured with far(): appstream 1.0.2 and 1.2
+# are at most 4 away from our icon, and the two brands 197 from each other. tests/shop-icons has the pictures.
+ICON_LIMIT = 16
 # Where a computer without the runtime gets it, as packaging/flatpak/build.sh writes it into the bundle.
 RUNTIME_REPO = "https://flathub.org/repo/flathub.flatpakrepo"
 BUS = {"talk-name": "Session Bus Policy", "system-talk-name": "System Bus Policy"}
@@ -83,6 +88,47 @@ def composed(meta, desktop, app_id):
     for word in filter(None, ini(desktop)["Desktop Entry"]["Keywords"].split(";")):
         ET.SubElement(words, "keyword").text = word
     return entry
+
+
+@functools.cache
+def squares(png, size, n=16):
+    """A square PNG of this size as n times n mean colours, each times its opacity. None when it is no such picture."""
+    try:
+        parts, at = {}, 8
+        while at < len(png):
+            length, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
+            parts[kind] = parts.get(kind, b"") + png[at + 8:at + 8 + length]
+            at += length + 12
+        colour = parts[b"IHDR"][9]
+        # Eight bits without interlace, as RGB, with a palette or as RGBA: what the tools write.
+        if png[:8] != b"\x89PNG\r\n\x1a\n" or parts[b"IHDR"] != size.to_bytes(4, "big") * 2 + bytes([8, colour, 0, 0, 0]):
+            return None
+        step = {2: 3, 3: 1, 6: 4}[colour]
+        palette, clear, width = parts.get(b"PLTE", b""), parts.get(b"tRNS", b""), size * step
+        raw, line, out = zlib.decompressobj().decompress(parts[b"IDAT"], size * (width + 1)), bytes(width), [0] * (n * n * 4)
+        for y in range(size):
+            kind, *new = raw[y * (width + 1):(y + 1) * (width + 1)]
+            for x in range(width):
+                a, b, c = new[x - step] if x >= step else 0, line[x], line[x - step] if x >= step else 0
+                paeth = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+                new[x] = new[x] + (0, a, b, (a + b) // 2, paeth)[kind] & 255
+            line = new
+            for x in range(size):
+                dot = line[x * step:x * step + step]
+                if colour == 3:
+                    dot = [*palette[dot[0] * 3:dot[0] * 3 + 3], *(clear[dot[0]:dot[0] + 1] or b"\xff")]
+                red, green, blue, opaque = dot if len(dot) == 4 else (*dot, 255)
+                k = (y * n // size * n + x * n // size) * 4
+                for j, v in enumerate((red * opaque / 255, green * opaque / 255, blue * opaque / 255, opaque)):
+                    out[k + j] += v * n * n / size / size
+        return out
+    except (KeyError, IndexError, ValueError, zlib.error):
+        return None
+
+
+def far(a, b):
+    """How far the most different square of two pictures is, from 0 to 255."""
+    return max(abs(x - y) for x, y in zip(a, b, strict=True))
 
 
 def permissions(manifest):
@@ -163,20 +209,25 @@ def wrong(brand, refs, files, header, commit):
     for path, (what, content) in public.items():
         whole(what, f"export/share/{path}", content)
         whole(what, f"files/share/{path}", content)
+    for name in ("LICENSE", *(p.name for p in (ROOT / "LICENSES").iterdir())):
+        place, source = ("LICENSE", ROOT) if name == "LICENSE" else (f"third-party/{name}", ROOT / "LICENSES")
+        whole("its licences", f"files/share/licenses/{app_id}/{place}", (source / name).read_bytes())
     for size, path in small.items():
         want = 64 if size == "64x64" else 128 if size != "128x128@2" else 256
-        content = files.get(path, b"")
-        found = [int.from_bytes(content[n:n + 4], "big") for n in (16, 20)] if content[:8] == b"\x89PNG\r\n\x1a\n" else "no picture"
-        same(f"its shop icon {size}", found, [want, want])
+        found = squares(content, want) if isinstance(content := files.get(path), bytes) else None
+        if found is None:
+            out.append(f"its shop icon {size}: no picture of {want} by {want}")
+        elif (distance := far(found, squares((icons / "256.png").read_bytes(), 256))) > ICON_LIMIT:
+            out.append(f"its shop icon {size}: not our icon, {distance:.0f} away and not at most {ICON_LIMIT}")
     platform = {k: f"{line(k)}/{arch}/{line('runtime-version')}" for k in ("runtime", "sdk")}
     entry = composed(ours(brand, "metainfo.xml"), ours(brand, "desktop"), app_id)
     head = dict(header)
-    for what, content in ("its entry for shops", text(composed_entry)), ("the entry in the head of the file", head.get("appdata", b"")):
+    for what, content in ("its entry for shops", files.get(composed_entry)), ("the entry in the head of the file", head.get("appdata", b"")):
         if content is head.get("appdata"):  # flatpak adds where to get it
             ET.SubElement(entry, "bundle", type="flatpak", **platform).text = refs[0] if refs else ""
         try:
             catalog = ET.fromstring(content)
-        except ET.ParseError as e:
+        except (ET.ParseError, LookupError, TypeError, ValueError) as e:  # also no text at all, or in an unknown alphabet
             out.append(f"{what} cannot be read: {e}")
             continue
         same(f"{what} is about", [(catalog.tag, e.tag, e.attrib) for e in catalog], [("components", entry.tag, entry.attrib)])
@@ -200,11 +251,15 @@ def wrong(brand, refs, files, header, commit):
     code = files.get(f"files/bin/{program}")
     code = code if isinstance(code, bytes) else b""
     _, vendor, short = app_id.split(".")
-    said = [json.loads(m) for m in sorted(set(re.findall(rb"KY-APP-IDENTITY(\{[^{}]*\})", code)))]
+    said = sorted({m.decode("utf-8", "replace") for m in re.findall(rb"KY-APP-IDENTITY(\{[^{}]*\})", code)})
+    try:
+        said = [json.loads(m) for m in said]
+    except ValueError:
+        pass  # shown as it is, and refused
     same("the program was built as", said, [{
         "id": app_id, "domain": f"{vendor}.{app_id.split('.')[0]}", "name": short, "program": program,
         "product": product, "keyring": app_id, "folder": app_id}])
-    same("its core was built as", sorted({m.decode() for m in re.findall(rb"KY-CORE-BUILD\{([^{}]*)\}", code)}), [brand])
+    same("its core was built as", sorted({m.decode("utf-8", "replace") for m in re.findall(rb"KY-CORE-BUILD\{([^{}]*)\}", code)}), [brand])
     same("the program uses its own ID", app_id.encode("utf-16-le") in code, True)
     # Nothing in the package needs the other app's ID: not the program, a library, a notice or a file's name.
     for other in (a["id"] for a in others):
@@ -288,8 +343,11 @@ def main(brand, bundles):
     place = ROOT / "build-flatpak"
     place.mkdir(exist_ok=True)
     for bundle in bundles:
-        with tempfile.TemporaryDirectory(dir=place, prefix="check-") as work:
-            faults = wrong(brand, **unpack(bundle, Path(work)))
+        try:
+            with tempfile.TemporaryDirectory(dir=place, prefix="check-") as work:
+                faults = wrong(brand, **unpack(bundle, Path(work)))
+        except Exception as e:  # whatever cannot be read is refused, and so is everything when a tool is missing
+            faults = [f"could not be checked: {type(e).__name__}: {e}"]
         if faults:
             sys.exit("\n".join(f"{bundle}: {f}" for f in faults))
         print(f"{Path(bundle).name}: {brand}, by its files, its names, what its program says and its permissions")

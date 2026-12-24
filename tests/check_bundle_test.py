@@ -7,6 +7,7 @@ tests/wrong-bundle.sh does it with real packages."""
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,9 @@ spec.loader.exec_module(bundle)
 # Written out on purpose: these are permanent once an app is released.
 APPS = {"krotri": ("com.krotri.vault", "krotri.com", "krotri-vault", "Krotri Vault", "icons-krotri"),
         "ky": ("com.kysecurity.vault", "kysecurity.com", "kyvault", "KyVault", "icons")}
+# What appstream 1.2.0 ("new", in org.flatpak.Builder 1.4.12) and 1.0.2 ("old", in Ubuntu 24.04) made of our icons.
+SHOP = {(b, n, v): (ROOT / f"tests/shop-icons/{b}-{n}-{v}.png").read_bytes()
+        for b in APPS for n, v in ((64, "new"), (64, "old"), (128, "new"))}
 
 
 def shop(i, name, brand, more=""):
@@ -77,21 +81,20 @@ def package(brand):
             made = made.replace(f"@{word}@", value)
         return made.encode()
 
-    def png(size):
-        return b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + size.to_bytes(4, "big") * 2
     share = {
         f"applications/{i}.desktop": filled("desktop"), f"dbus-1/services/{i}.service": filled("service"),
         f"metainfo/{i}.metainfo.xml": filled("metainfo.xml"),
         f"icons/hicolor/scalable/apps/{i}.svg": (flatpak / icons / "app.svg").read_bytes(),
         **{f"icons/hicolor/{n}x{n}/apps/{i}.png": (flatpak / icons / f"{n}.png").read_bytes() for n in (128, 256, 512)}}
-    small = {"64x64": png(64), "64x64@2": png(128), "128x128": png(128), "128x128@2": png(256)}
+    small = {"64x64": SHOP[brand, 64, "new"], "64x64@2": SHOP[brand, 128, "new"], "128x128": SHOP[brand, 128, "new"],
+             "128x128@2": (flatpak / icons / "256.png").read_bytes()}
     meta = (f"[Application]\nname={i}\nruntime=org.kde.Platform/x86_64/6.11\nsdk=org.kde.Sdk/x86_64/6.11\ncommand={program}\n\n"
             "[Context]\nshared=ipc;network;\nsockets=fallback-x11;wayland;\ndevices=dri;\nfilesystems=xdg-config/kdeglobals:ro;\n\n"
             "[Session Bus Policy]\ncom.canonical.AppMenu.Registrar=talk\norg.kde.kconfig.notify=talk\norg.kde.KGlobalSettings=talk\n"
             "org.freedesktop.ScreenSaver=talk\norg.freedesktop.secrets=talk\n\n[System Bus Policy]\norg.freedesktop.login1=talk\n\n"
             f"[Extension {i}.Debug]\ndirectory=lib/debug\nautodelete=true\nno-autodownload=true\n\n[Build]\nbuilt-extensions={i}.Debug;\n")
-    licences = ["LICENSE", "kyvault/LICENSE", "qtkeychain/COPYING", "third-party/rust-crates.txt",
-                *(f"third-party/{p.name}" for p in (ROOT / "LICENSES").iterdir())]
+    licences = {"kyvault/LICENSE": b"words", "qtkeychain/COPYING": b"words", "third-party/rust-crates.txt": b"words",
+                "LICENSE": (ROOT / "LICENSE").read_bytes(), **{f"third-party/{p.name}": p.read_bytes() for p in (ROOT / "LICENSES").iterdir()}}
     where = f'<bundle type="flatpak" runtime="org.kde.Platform/x86_64/6.11" sdk="org.kde.Sdk/x86_64/6.11">{ref}</bundle>'
     return {"refs": [ref], "files": {
         **{f"{top}/share/{p}": c for top in ("export", "files") for p, c in share.items()},
@@ -102,7 +105,7 @@ def package(brand):
         "files/manifest.json": b"{}",
         **{f"files/share/app-info/icons/flatpak/{n}/{i}.png": c for n, c in small.items()},
         f"files/share/app-info/xmls/{i}.xml.gz": shop(i, name, brand),  # unpack() opens it
-        **{f"files/share/licenses/{i}/{p}": b"words" for p in licences},
+        **{f"files/share/licenses/{i}/{p}": c for p, c in licences.items()},
         "metadata": meta.encode(),
     }, "header": [
         ("flatpak", 3850960897), ("ref", ref), ("metadata", meta), ("appdata", shop(i, name, brand, where)), ("icon-64", small["64x64"]),
@@ -113,6 +116,16 @@ def package(brand):
         ("xa.metadata", meta), ("xa.download-size", 1)]}
 
 
+# The most different square, of 255: at most 4 between our icon and what the tools make of it, at least 197 to the other
+# brand's. The limit is between them with room on both sides: another scaler may be four times as far away.
+flat = {b: bundle.squares((ROOT / "packaging/flatpak" / APPS[b][4] / "256.png").read_bytes(), 256) for b in APPS}
+near = [bundle.far(bundle.squares(png, n), flat[b]) for (b, n, _), png in SHOP.items()]
+apart = [bundle.far(bundle.squares(png, n), flat["ky" if b == "krotri" else "krotri"]) for (b, n, _), png in SHOP.items()]
+assert max(near) < 4.5 and min(apart) > 196 and 4 * max(near) - 2 < bundle.ICON_LIMIT < min(apart) / 4, (near, apart)
+# A file that is no bundle, and one that is not there: a refusal in words.
+for none in (__file__, "/nonexistent.flatpak"):
+    ran = subprocess.run([sys.executable, "-B", ROOT / "scripts/check-bundle.py", "ky", none], capture_output=True, text=True)
+    assert ran.returncode == 1 and "could not be checked" in ran.stderr and "Traceback" not in ran.stderr, ran
 built, brand_built, test_build = Path(sys.argv[1]).read_bytes(), sys.argv[2], "loopback-test" in sys.argv[3:]
 count = 0
 for brand, other in (("krotri", "ky"), ("ky", "krotri")):
@@ -162,7 +175,9 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
 
     # What the tools on GitHub's runners make, which are older: also right.
     old = {**without(f"files/share/licenses/{i}/kyvault/LICENSE", f"files/share/licenses/{i}/qtkeychain/COPYING")}
-    for fine in (right, {**right, **old}, {**right, **edit_metadata("sockets=fallback-x11;wayland;", "sockets=x11;wayland;fallback-x11;")}):
+    older = f"files/share/app-info/icons/flatpak/64x64/{i}.png"
+    older = {**with_file(older, SHOP[brand, 64, "old"]), **said("header", "icon-64", SHOP[brand, 64, "old"])}
+    for fine in (right, {**right, **old}, {**right, **older}, {**right, **edit_metadata("sockets=fallback-x11;wayland;", "sockets=x11;wayland;fallback-x11;")}):
         assert bundle.wrong(brand, **fine) == [], bundle.wrong(brand, **fine)
 
     # What is wrong, how, and the words that have to say so: a refusal for another reason proves nothing. A tuple of words
@@ -224,7 +239,20 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
         )),
         *(("another icon", with_file(f"{top}/{p}", b"\x89PNG"), ("its icon",)) for top in ("export", "files")
           for p in (*(f"share/icons/hicolor/{n}x{n}/apps/{i}.png" for n in (128, 256, 512)), f"share/icons/hicolor/scalable/apps/{i}.svg")),
-        ("a shop icon that is none", with_file(f"files/share/app-info/icons/flatpak/64x64@2/{i}.png", b"x"), ("its shop icon 64x64@2",)),
+        *(("the other app's shop icon", {**with_file(f"files/share/app-info/icons/flatpak/{n}/{i}.png", theirs["files"][
+            f"files/share/app-info/icons/flatpak/{n}/{oi}.png"]), **({"header": [(k, dict(theirs["header"])[k] if k == h else v) for k, v in
+            right["header"]]} if h else {})}, (f"its shop icon {n}: not our icon",)) for n, h in (
+                ("64x64", "icon-64"), ("64x64@2", None), ("128x128", "icon-128"), ("128x128@2", None))),
+        *(("a shop icon that is none", with_file(f"files/share/app-info/icons/flatpak/64x64@2/{i}.png", png), ("its shop icon 64x64@2: no picture",))
+          for png in (b"x", b"", SHOP[brand, 128, "new"][:900], b"x" + SHOP[brand, 128, "new"][1:])),
+        *(("another licence", with_file(f"files/share/licenses/{i}/{p}", b"words"), ("its licences",))
+          for p in ("LICENSE", *(f"third-party/{p.name}" for p in (ROOT / "LICENSES").iterdir()))),
+        # Broken in a way that Python could stumble over: still a refusal, in words.
+        ("words that cannot be read", edit(path, "KY-APP-IDENTITY{", "KY-APP-IDENTITY{,"), ("the program was built as",)),
+        ("letters that are none", with_file(path, code + b"KY-APP-IDENTITY{\xff}KY-CORE-BUILD{\xff}"), "its core was built as"),
+        ("an entry in no alphabet", edit(entry, 'encoding="utf-8"', 'encoding="none"'), ("its entry for shops cannot be read",)),
+        ("a number for an entry in the head", said("header", "appdata", 1), "the entry in the head of the file cannot be read"),
+        ("words for an entry in the head", said("header", "appdata", ""), ("the entry in the head of the file cannot be read",)),
         ("a shop icon of another size", with_file(f"files/share/app-info/icons/flatpak/128x128@2/{i}.png", right["files"][
             f"files/share/app-info/icons/flatpak/64x64/{i}.png"]), ("its shop icon 128x128@2",)),
         # What shops show.
@@ -277,7 +305,10 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
         ("no metadata", metadata(b""), "the package is for"),
     ]
     for what, change, says in cases:
-        faults = bundle.wrong(brand, **{**right, **change})
+        try:
+            faults = bundle.wrong(brand, **{**right, **change})
+        except Exception as e:  # it has to refuse in words
+            faults = [f"stumbled: {e!r}"]
         only, words = isinstance(says, tuple), says[0] if isinstance(says, tuple) else says
         assert any(words in f for f in faults) and (not only or len(faults) == 1), f"{brand}: {what}: {faults}"
     count += len(cases)

@@ -52,6 +52,13 @@ def put(path, content, mode=0o644):
     path.chmod(mode)
 
 
+for name, content in (("half-a-file", Path(own).read_bytes()[:100000]), ("no-bundle", b"words")):
+    broken = work / f"{name}.flatpak"
+    broken.write_bytes(content)
+    result = subprocess.run([sys.executable, "-B", repo / "scripts/check-bundle.py", brand, broken], capture_output=True, text=True)
+    if result.returncode != 1 or "could not be checked" not in result.stderr or "Traceback" in result.stderr:
+        sys.exit(f"FAILED: {name}\n{result.stdout}{result.stderr}")
+    print(f"ok: {brand}, {name}, is refused")
 launcher = work / f"own/tree/export/share/applications/{app_id}.desktop"
 right, second = launcher.read_bytes(), launcher.with_name(f"{app_id}.extra.desktop")
 put(second, right)
